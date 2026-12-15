@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { Send, Paperclip, Mic, Square, Sparkles, AlertTriangle, X, FileText, Volume2, Loader2, History } from "lucide-react";
+import { Send, Paperclip, Mic, Square, Sparkles, AlertTriangle, X, FileText, Volume2, Loader2, History, ChevronRight } from "lucide-react";
 import { api } from "../lib/api.js";
 import ToolActivity from "../components/ToolActivity.jsx";
 import ChatHistorySidebar from "../components/ChatHistorySidebar.jsx";
@@ -9,9 +9,32 @@ const MAX_SPEAKABLE_CHARS = 4000; // mirrors server/routes/voice.js's /speak cap
 
 const SUGGESTED = ["Draft a launch plan for a new product", "Summarize the key risks in a project", "Brainstorm names for an AI agent"];
 
+// Collapsed by default to one quiet line; expanding shows the full trace
+// exactly as before. Auto-opens only when a step failed or is still active,
+// so problems are never hidden behind the fold.
 function TraceRail({ trace }) {
+  const needsAttention = trace?.some((s) => s.type === "error" || s.state === "active");
+  const [open, setOpen] = useState(Boolean(needsAttention));
   if (!trace?.length) return null;
-  return <ToolActivity steps={trace} />;
+  const toolCount = trace.filter((s) => s.type === "tool").length;
+  const label = toolCount > 0 ? `Used ${toolCount} tool${toolCount === 1 ? "" : "s"}` : "Agent trace";
+  return (
+    <div className="mt-2">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex items-center gap-1 rounded-md px-1 py-0.5 text-xs text-muted hover:text-ink"
+      >
+        <ChevronRight size={13} className={`transition-transform ${open ? "rotate-90" : ""}`} />
+        {label}
+      </button>
+      {open && (
+        <div className="mt-1.5">
+          <ToolActivity steps={trace} />
+        </div>
+      )}
+    </div>
+  );
 }
 
 function isDeleteAction(toolName) {
@@ -366,7 +389,7 @@ export default function Chat() {
   };
 
   return (
-    <div className="flex h-[calc(100vh-8.5rem)] gap-4 md:h-[calc(100vh-9rem)]">
+    <div className="flex h-full min-h-0">
       {/* History — always visible on lg+, slide-over drawer below that
           (previously unreachable on smaller screens). */}
       {showHistory && (
@@ -377,7 +400,7 @@ export default function Chat() {
         />
       )}
       <div
-        className={`fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] shrink-0 flex-col border-r border-line bg-surface p-3 shadow-soft transition-transform duration-200 lg:static lg:z-auto lg:w-64 lg:translate-x-0 lg:rounded-2xl lg:border lg:shadow-none ${
+        className={`fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] shrink-0 flex-col border-r border-line bg-surface p-3 shadow-soft transition-transform duration-200 lg:static lg:z-auto lg:translate-x-0 lg:shadow-none ${
           showHistory ? "translate-x-0" : "-translate-x-full"
         }`}
       >
@@ -395,7 +418,7 @@ export default function Chat() {
       </div>
 
       {/* Thread */}
-      <div className="flex min-w-0 flex-1 flex-col rounded-2xl border border-line bg-surface">
+      <div className="flex min-w-0 flex-1 flex-col bg-bg">
         <div className="flex items-center gap-2 border-b border-line px-3 py-2 lg:hidden">
           <button
             onClick={() => setShowHistory(true)}
@@ -404,9 +427,9 @@ export default function Chat() {
             <History size={16} /> History
           </button>
         </div>
-        <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 md:p-6">
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
           {messages.length === 0 && !sending ? (
-            <div className="flex h-full flex-col items-center justify-center text-center">
+            <div className="flex h-full flex-col items-center justify-center px-4 text-center">
               <div className="mb-4 grid h-14 w-14 place-items-center rounded-2xl accent-gradient text-white shadow-glow"><Sparkles size={26} /></div>
               <h2 className="font-display text-xl font-semibold">Your AI workspace starts here.</h2>
               <p className="mt-2 max-w-sm text-sm text-muted">Ask questions, create plans, analyze information, and get things done.</p>
@@ -420,13 +443,19 @@ export default function Chat() {
               </div>
             </div>
           ) : (
-            <div className="mx-auto max-w-2xl space-y-5">
+            <div className="mx-auto w-full max-w-[800px] space-y-6 px-4 py-6 md:px-6">
               {messages.map((m) => (
                 <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
-                  <div className={`max-w-[85%] ${m.role === "user" ? "" : "w-full"}`}>
-                    <div className={`whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-sm ${m.role === "user" ? "accent-gradient text-white" : "border border-line bg-elevated text-ink"}`}>
-                      {m.content}
-                    </div>
+                  <div className={m.role === "user" ? "max-w-[85%] sm:max-w-[75%]" : "w-full"}>
+                    {m.role === "user" ? (
+                      <div className="whitespace-pre-wrap break-words rounded-3xl accent-gradient px-4 py-2.5 text-[15px] leading-relaxed text-white">
+                        {m.content}
+                      </div>
+                    ) : (
+                      <div className="whitespace-pre-wrap break-words text-[15px] leading-relaxed text-ink">
+                        {m.content}
+                      </div>
+                    )}
                     {m.role === "assistant" && <TraceRail trace={m.trace} />}
                     {m.role === "assistant" && m.content && (
                       <SpeakButton
@@ -444,7 +473,7 @@ export default function Chat() {
               ))}
               {sending && (
                 <div className="flex justify-start">
-                  <div className="rounded-2xl border border-line bg-elevated px-4 py-3">
+                  <div className="px-1 py-2">
                     <span className="flex gap-1">
                       <span className="h-2 w-2 animate-bounce rounded-full bg-muted [animation-delay:-0.2s]" />
                       <span className="h-2 w-2 animate-bounce rounded-full bg-muted [animation-delay:-0.1s]" />
@@ -458,24 +487,25 @@ export default function Chat() {
         </div>
 
         {providerErr && (
-          <div className="mx-4 mb-2 flex items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-500">
+          <div className="mx-auto mb-2 flex w-[calc(100%-2rem)] max-w-[800px] items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-500">
             <AlertTriangle size={16} /> AI provider not configured — {providerErr}
           </div>
         )}
         {chatErr && (
-          <div className="mx-4 mb-2 flex items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-500">
+          <div className="mx-auto mb-2 flex w-[calc(100%-2rem)] max-w-[800px] items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-500">
             <AlertTriangle size={16} /> Something went wrong — {chatErr}
           </div>
         )}
         {voiceError && (
-          <div className="mx-4 mb-2 flex items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-500">
+          <div className="mx-auto mb-2 flex w-[calc(100%-2rem)] max-w-[800px] items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-500">
             <AlertTriangle size={16} /> {voiceError}
             <button onClick={() => setVoiceError(null)} className="ml-auto shrink-0 rounded p-0.5 text-muted hover:text-ink"><X size={14} /></button>
           </div>
         )}
 
-        {/* Composer */}
-        <div className="border-t border-line p-3">
+        {/* Composer — sticky at the bottom, same readable column as messages */}
+        <div className="shrink-0 px-4 pb-4 pt-1 md:px-6">
+         <div className="mx-auto w-full max-w-[800px]">
           {(attachment || attachUploading || attachError) && (
             <div className="mb-2 flex items-center gap-2 rounded-xl border border-line bg-bg px-3 py-2 text-sm">
               {attachment?.isImage && attachment.previewUrl ? (
@@ -499,7 +529,7 @@ export default function Chat() {
               )}
             </div>
           )}
-          <div className="flex items-end gap-2 rounded-2xl border border-line bg-bg px-3 py-2">
+          <div className="flex items-end gap-2 rounded-3xl border border-line bg-surface px-3 py-2 shadow-soft">
             <input ref={fileInputRef} type="file" className="hidden" onChange={onPickFile} />
             <button
               onClick={() => fileInputRef.current?.click()}
@@ -537,6 +567,7 @@ export default function Chat() {
               <button onClick={() => send()} disabled={!input.trim() && !attachment} className="rounded-xl accent-gradient p-2.5 text-white disabled:opacity-40"><Send size={16} /></button>
             )}
           </div>
+         </div>
         </div>
       </div>
     </div>
