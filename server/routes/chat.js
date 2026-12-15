@@ -5,6 +5,7 @@ import { providerStatus, listProviderOptions } from "../ai/provider.js";
 import { handleIncomingMessage } from "../orchestrator/conversationService.js";
 import { aiRateLimit, aiConcurrencyLimit } from "../orchestrator/rateLimiter.js";
 import { resolveMessageAgentId } from "../orchestrator/chatAgentResolution.js";
+import { renameConversation, deleteConversation } from "../orchestrator/conversationAdmin.js";
 
 const router = Router();
 router.use(requireAuth);
@@ -20,6 +21,23 @@ router.get("/conversations", (req, res) => {
     "SELECT id, title, agentId, createdAt, updatedAt FROM conversations WHERE userId = ? ORDER BY updatedAt DESC"
   ).all(req.session.userId);
   res.json(rows);
+});
+
+// Rename a conversation from the chat-history sidebar.
+router.patch("/conversations/:id", (req, res) => {
+  const result = renameConversation(db, req.session.userId, req.params.id, req.body?.title);
+  if (result.error) return res.status(result.status).json({ error: result.error });
+  res.json({ ok: true, id: result.id, title: result.title });
+});
+
+// Delete a conversation (and, via ON DELETE CASCADE, its messages) from
+// the chat-history sidebar. WhatsApp-linked conversations are refused —
+// see conversationAdmin.js.
+router.delete("/conversations/:id", (req, res) => {
+  const result = deleteConversation(db, req.session.userId, req.params.id);
+  if (result.error) return res.status(result.status).json({ error: result.error });
+  logActivity(db, req.session.userId, "conversation_deleted", `Deleted "${result.title}"`);
+  res.json({ ok: true, id: result.id });
 });
 
 router.get("/conversations/:id/messages", (req, res) => {

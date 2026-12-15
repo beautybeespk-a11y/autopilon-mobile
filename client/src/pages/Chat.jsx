@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { Plus, Send, Paperclip, Mic, Square, Sparkles, AlertTriangle, Bot, X, FileText, Volume2, Loader2 } from "lucide-react";
+import { Send, Paperclip, Mic, Square, Sparkles, AlertTriangle, X, FileText, Volume2, Loader2, History } from "lucide-react";
 import { api } from "../lib/api.js";
 import ToolActivity from "../components/ToolActivity.jsx";
+import ChatHistorySidebar from "../components/ChatHistorySidebar.jsx";
 
 const MAX_SPEAKABLE_CHARS = 4000; // mirrors server/routes/voice.js's /speak cap
 
@@ -152,6 +153,7 @@ export default function Chat() {
   const [transcribing, setTranscribing] = useState(false);
   const [voiceError, setVoiceError] = useState(null);
   const [justRepliedId, setJustRepliedId] = useState(null); // triggers exactly one autoplay, for the reply that just arrived
+  const [showHistory, setShowHistory] = useState(false); // mobile drawer; sidebar is always visible on lg+
   const scrollRef = useRef(null);
   const fileInputRef = useRef(null);
   const mediaRecorderRef = useRef(null);
@@ -182,6 +184,7 @@ export default function Chat() {
 
   const openConversation = async (id) => {
     setActiveId(id);
+    setShowHistory(false);
     const d = await api.get(`/chat/conversations/${id}/messages`);
     setMessages(d.messages.map((m) => ({ ...m, ...(m.meta || {}) })));
     // Round 58 — the dropdown never re-synced to the conversation actually
@@ -201,7 +204,18 @@ export default function Chat() {
     });
   };
 
-  const newConversation = () => { setActiveId(null); setMessages([]); setProviderErr(null); setChatErr(null); clearAttachment(); };
+  const newConversation = () => { setActiveId(null); setMessages([]); setProviderErr(null); setChatErr(null); clearAttachment(); setShowHistory(false); };
+
+  const renameConversation = async (id, title) => {
+    const result = await api.patch(`/chat/conversations/${id}`, { title });
+    setConversations((list) => list.map((c) => (c.id === id ? { ...c, title: result.title } : c)));
+  };
+
+  const deleteConversation = async (id) => {
+    await api.del(`/chat/conversations/${id}`);
+    setConversations((list) => list.filter((c) => c.id !== id));
+    if (activeId === id) newConversation();
+  };
 
   const onPickFile = async (e) => {
     const file = e.target.files?.[0];
@@ -353,42 +367,43 @@ export default function Chat() {
 
   return (
     <div className="flex h-[calc(100vh-8.5rem)] gap-4 md:h-[calc(100vh-9rem)]">
-      {/* History */}
-      <div className="hidden w-60 shrink-0 flex-col rounded-2xl border border-line bg-surface p-3 lg:flex">
-        <button onClick={newConversation} className="mb-3 flex items-center gap-2 rounded-xl accent-gradient px-3 py-2.5 text-sm font-medium text-white">
-          <Plus size={16} /> New conversation
-        </button>
-
-        <label className="mb-3 block">
-          <span className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted"><Bot size={14} /> Agent</span>
-          <select
-            value={agentId}
-            onChange={(e) => setAgentId(e.target.value)}
-            className="w-full rounded-lg border border-line bg-bg px-2.5 py-2 text-sm outline-none focus:border-accent"
-          >
-            <option value="">Plain chat (no agent, no tools)</option>
-            {agents.map((a) => (
-              <option key={a.id} value={a.id}>{a.name}</option>
-            ))}
-          </select>
-        </label>
-
-        <div className="flex-1 space-y-1 overflow-y-auto">
-          {conversations.length === 0 && <p className="px-2 py-3 text-xs text-muted">No conversations yet.</p>}
-          {conversations.map((c) => (
-            <button
-              key={c.id}
-              onClick={() => openConversation(c.id)}
-              className={`w-full truncate rounded-lg px-3 py-2 text-left text-sm ${activeId === c.id ? "bg-accent/10 text-accent" : "text-muted hover:bg-elevated hover:text-ink"}`}
-            >
-              {c.title}
-            </button>
-          ))}
-        </div>
+      {/* History — always visible on lg+, slide-over drawer below that
+          (previously unreachable on smaller screens). */}
+      {showHistory && (
+        <button
+          aria-label="Close conversation history"
+          onClick={() => setShowHistory(false)}
+          className="fixed inset-0 z-40 bg-black/40 lg:hidden"
+        />
+      )}
+      <div
+        className={`fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] shrink-0 flex-col border-r border-line bg-surface p-3 shadow-soft transition-transform duration-200 lg:static lg:z-auto lg:w-64 lg:translate-x-0 lg:rounded-2xl lg:border lg:shadow-none ${
+          showHistory ? "translate-x-0" : "-translate-x-full"
+        }`}
+      >
+        <ChatHistorySidebar
+          conversations={conversations}
+          agents={agents}
+          agentId={agentId}
+          onAgentChange={setAgentId}
+          activeId={activeId}
+          onOpen={openConversation}
+          onNew={newConversation}
+          onRename={renameConversation}
+          onDelete={deleteConversation}
+        />
       </div>
 
       {/* Thread */}
       <div className="flex min-w-0 flex-1 flex-col rounded-2xl border border-line bg-surface">
+        <div className="flex items-center gap-2 border-b border-line px-3 py-2 lg:hidden">
+          <button
+            onClick={() => setShowHistory(true)}
+            className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm text-muted hover:bg-elevated hover:text-ink"
+          >
+            <History size={16} /> History
+          </button>
+        </div>
         <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 md:p-6">
           {messages.length === 0 && !sending ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
