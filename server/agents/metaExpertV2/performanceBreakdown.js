@@ -41,6 +41,7 @@
 //      (campaign data presented AS an ad set, with no campaign identity).
 import * as meta from "../../integrations/meta/api.js";
 import { resolveAdAccountId } from "../../tools/shared/metaAdAccountId.js";
+import { resolveRelativeDatePhrase } from "./relativeDates.js";
 
 export const DEFAULT_DATE_PRESET = "last_7d";
 
@@ -118,7 +119,39 @@ function entityFromRow(row, idField, nameField) {
   return { id: row[idField], name: row[nameField], totals, rates: ratesFromTotals(totals), dateStart: row.date_start || null, dateStop: row.date_stop || null };
 }
 
-function resolveDateParams({ datePreset, since, until } = {}) {
+// Round 70 — vague dates are resolved HERE, server-side, from the
+// user's own phrase, exactly as the daily check-in already does. Before
+// this, the tool description told the model to convert "last week" or
+// "5 December" into since/until YYYY-MM-DD itself; the model guessed a
+// year and Meta rejected the call (#3018, beyond 37 months) or returned
+// the wrong year's numbers. `period` is the user's phrase verbatim; the
+// year always comes from the real current date in Asia/Karachi
+// (relativeDates.js), never from the model.
+export function resolveDateParams({ datePreset, since, until, period, now } = {}) {
+  if (period) {
+    const resolved = resolveRelativeDatePhrase(period, now || new Date());
+    if (resolved.recognized) {
+      return {
+        since: resolved.since,
+        until: resolved.until,
+        requestedExplicitRange: true,
+        periodPhrase: period,
+        periodLabel: resolved.label,
+      };
+    }
+    // Unrecognised phrase: the resolver's last-7-days fallback, reported
+    // in the result (never silent), so the reply can say so plainly
+    // instead of presenting a default window as the one asked for.
+    return {
+      since: resolved.since,
+      until: resolved.until,
+      requestedExplicitRange: false,
+      defaultedTo: DEFAULT_DATE_PRESET,
+      periodPhrase: period,
+      periodLabel: resolved.label,
+      fallbackNote: resolved.fallbackNote,
+    };
+  }
   // Stream D — a half-given custom range used to be silently dropped in
   // favour of last_7d. That is now a loud error: the caller meant a
   // specific range and got a different one.
@@ -127,7 +160,28 @@ function resolveDateParams({ datePreset, since, until } = {}) {
     err.code = "META_V2_DATE_RANGE_INCOMPLETE";
     throw err;
   }
-  if (since && until) return { since, until, requestedExplicitRange: true };
+  if (since && until) {
+    // A model that still sends named dates ("5 December") instead of
+    // YYYY-MM-DD gets them resolved server-side too — the year is never
+    // the model's to guess. Anything unparseable, or a reversed range,
+    // is a loud error rather than a wrong window sent to Meta.
+    const norm = (value) => {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        const r = resolveRelativeDatePhrase(value, now || new Date());
+        return r.recognized && r.since === value ? value : null;
+      }
+      const r = resolveRelativeDatePhrase(value, now || new Date());
+      return r.recognized && r.since === r.until ? r.since : null;
+    };
+    const normSince = norm(String(since).trim());
+    const normUntil = norm(String(until).trim());
+    if (!normSince || !normUntil || normSince > normUntil) {
+      const err = new Error(`Could not resolve the date range since=${since} until=${until}. Pass the user's own phrase as period (e.g. "last week", "5 December", "Oct 3 to Oct 9") and let the server resolve it, or pass real YYYY-MM-DD dates with since on or before until.`);
+      err.code = "META_V2_DATE_RANGE_INVALID";
+      throw err;
+    }
+    return { since: normSince, until: normUntil, requestedExplicitRange: true };
+  }
   return { datePreset: datePreset || DEFAULT_DATE_PRESET, requestedExplicitRange: false, defaultedTo: datePreset || DEFAULT_DATE_PRESET };
 }
 
@@ -523,7 +577,7 @@ async function gatherForOneCampaign(accessToken, campaignId, dateParams, compare
     // currency gate, which now also reads this field.
     currency: adAccount.currency || null,
     campaign: { id: campaign.id, name: campaign.name, status: campaign.status, objective: campaign.objective },
-    dateRange: { requested: dateParams, requestedExplicitRange: Boolean(dateParams.requestedExplicitRange), defaultedTo: dateParams.defaultedTo || null, resolvedSince: campaignSummary.dateStart, resolvedUntil: campaignSummary.dateStop, label: formatRangeLabel(campaignSummary.dateStart, campaignSummary.dateStop), activityWindow: campaignSummary.activityWindow || null },
+    dateRange: { requested: dateParams, requestedExplicitRange: Boolean(dateParams.requestedExplicitRange), defaultedTo: dateParams.defaultedTo || null, periodLabel: dateParams.periodLabel || null, fallbackNote: dateParams.fallbackNote || null, resolvedSince: campaignSummary.dateStart, resolvedUntil: campaignSummary.dateStop, label: formatRangeLabel(campaignSummary.dateStart, campaignSummary.dateStop), activityWindow: campaignSummary.activityWindow || null },
     campaignSummary,
     adSets: [...adSetsWithActivity, ...adSetsWithNoActivity],
     ads: [...adsWithActivity, ...adsWithNoActivity],
@@ -592,7 +646,7 @@ async function gatherAccountWideAdSets(accessToken, adAccountId, dateParams) {
     // See gatherForOneCampaign's own comment — the real account currency
     // travels with the data, never left to the model to guess/default.
     currency: adAccount.currency || null,
-    dateRange: { requested: dateParams, requestedExplicitRange: Boolean(dateParams.requestedExplicitRange), defaultedTo: dateParams.defaultedTo || null, resolvedSince, resolvedUntil, label: formatRangeLabel(resolvedSince, resolvedUntil), activityWindow: null },
+    dateRange: { requested: dateParams, requestedExplicitRange: Boolean(dateParams.requestedExplicitRange), defaultedTo: dateParams.defaultedTo || null, periodLabel: dateParams.periodLabel || null, fallbackNote: dateParams.fallbackNote || null, resolvedSince, resolvedUntil, label: formatRangeLabel(resolvedSince, resolvedUntil), activityWindow: null },
     adSets: allAdSets,
     topAdSetsBySpend: topBySpend(adSetsWithActivity),
     worstAdSetsByCpa: worstByCpa(adSetsWithActivity),
@@ -642,8 +696,8 @@ export async function resolveCampaignByName(accessToken, { userId, campaignName 
   throw err;
 }
 
-export async function gatherPerformanceBreakdown(accessToken, { userId, campaignId, campaignName, datePreset, since, until, compareToPriorPeriod } = {}) {
-  const dateParams = resolveDateParams({ datePreset, since, until });
+export async function gatherPerformanceBreakdown(accessToken, { userId, campaignId, campaignName, datePreset, since, until, period, now, compareToPriorPeriod } = {}) {
+  const dateParams = resolveDateParams({ datePreset, since, until, period, now });
 
   // campaignId wins when both are given (it is already unambiguous).
   // A bare numeric campaignName is treated as an id, not a name.

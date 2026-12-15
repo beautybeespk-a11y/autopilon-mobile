@@ -102,6 +102,137 @@ export function formatRangeHuman(since, until) {
   return `${formatYmdHuman(since).replace(/ \d{4}$/, "")} to ${formatYmdHuman(until)}`;
 }
 
+
+// Round 70 — vague dates beyond the fixed phrases above. A user who says
+// "5 December" or "Oct 3 to Oct 9" names a real day but no year; before
+// this, the performance tool made the MODEL convert that to YYYY-MM-DD
+// itself, the model guessed a year, and Meta rejected the call (#3018,
+// start date beyond 37 months) or silently returned the wrong year. The
+// rule here is the same as everywhere in this module: the year comes
+// from the real current date, never from a guess. A year-less date means
+// its most recent occurrence — "5 December" asked on 15 Dec 2026 is
+// 5 Dec 2026; "20 December" asked the same day is 20 Dec 2025, because
+// this year's has not happened yet and a performance question is always
+// about the past.
+const MONTH_NAMES = {
+  january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
+  july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
+};
+
+function monthFromName(name) {
+  if (!name || name.length < 3) return null;
+  const hits = Object.keys(MONTH_NAMES).filter((m) => m.startsWith(name));
+  return hits.length === 1 ? MONTH_NAMES[hits[0]] : null;
+}
+
+function daysInMonthOf(y, m) {
+  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
+
+function validYmd(y, m, d) {
+  return m >= 1 && m <= 12 && d >= 1 && d <= daysInMonthOf(y, m)
+    ? ymdFromParts({ year: y, month: m, day: d })
+    : null;
+}
+
+// Parses one date as a user writes it: "5 december", "december 5th",
+// "5 dec 2026", "2026-12-05". Returns { day, month, year|null } or null.
+function parseNamedDate(text) {
+  const t = text.trim().replace(/,/g, "");
+  let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m) return { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) };
+  m = t.match(/^(\d{1,2})(?:st|nd|rd|th)? ([a-z]+)(?: (\d{4}))?$/);
+  if (m) {
+    const month = monthFromName(m[2]);
+    return month ? { day: Number(m[1]), month, year: m[3] ? Number(m[3]) : null } : null;
+  }
+  m = t.match(/^([a-z]+) (\d{1,2})(?:st|nd|rd|th)?(?: (\d{4}))?$/);
+  if (m) {
+    const month = monthFromName(m[1]);
+    return month ? { day: Number(m[2]), month, year: m[3] ? Number(m[3]) : null } : null;
+  }
+  return null;
+}
+
+// The most recent occurrence of a year-less day/month, on or before
+// today. Searches back a few years so "29 february" still resolves in a
+// non-leap year (to the last real 29 Feb) instead of failing.
+function mostRecentOccurrence({ day, month }, today, currentYear) {
+  for (let y = currentYear; y >= currentYear - 4; y -= 1) {
+    const ymd = validYmd(y, month, day);
+    if (ymd && ymd <= today) return ymd;
+  }
+  return null;
+}
+
+function resolveNamedDate(parsed, today, currentYear) {
+  if (!parsed) return null;
+  if (parsed.year) return validYmd(parsed.year, parsed.month, parsed.day);
+  return mostRecentOccurrence(parsed, today, currentYear);
+}
+
+// A range as a user writes it: "oct 3 to oct 9", "3 october - 9 october",
+// "oct 3-9", "3-9 october", "between 5 december and 10 december",
+// "28 december to 3 january" (crosses the year). A year on neither end
+// anchors the END to its most recent occurrence and puts the start in
+// that same year, stepping back a year when the start would otherwise
+// fall after the end (the December-to-January case).
+function resolveNamedRange(p, today, currentYear) {
+  let start = null;
+  let end = null;
+  let m = p.match(/^([a-z]+) (\d{1,2})(?:st|nd|rd|th)?\s*-\s*(\d{1,2})(?:st|nd|rd|th)?(?: (\d{4}))?$/);
+  if (m && monthFromName(m[1])) {
+    const month = monthFromName(m[1]);
+    start = { day: Number(m[2]), month, year: m[4] ? Number(m[4]) : null };
+    end = { day: Number(m[3]), month, year: m[4] ? Number(m[4]) : null };
+  }
+  if (!start) {
+    m = p.match(/^(\d{1,2})(?:st|nd|rd|th)?\s*-\s*(\d{1,2})(?:st|nd|rd|th)? ([a-z]+)(?: (\d{4}))?$/);
+    if (m && monthFromName(m[3])) {
+      const month = monthFromName(m[3]);
+      start = { day: Number(m[1]), month, year: m[4] ? Number(m[4]) : null };
+      end = { day: Number(m[2]), month, year: m[4] ? Number(m[4]) : null };
+    }
+  }
+  if (!start) {
+    m = p.match(/^(?:between )?(.+?) (?:to|through|until|and|-) (.+)$/);
+    if (m) {
+      start = parseNamedDate(m[1]);
+      end = parseNamedDate(m[2]);
+      // "oct 3 to 9" — a bare end day inherits the start's month/year.
+      if (start && !end && /^\d{1,2}(?:st|nd|rd|th)?$/.test(m[2].trim())) {
+        end = { day: Number(m[2].replace(/\D/g, "")), month: start.month, year: start.year };
+      }
+    }
+  }
+  if (!start || !end) return null;
+
+  let since;
+  let until;
+  if (start.year && end.year) {
+    since = validYmd(start.year, start.month, start.day);
+    until = validYmd(end.year, end.month, end.day);
+  } else if (end.year) {
+    until = validYmd(end.year, end.month, end.day);
+    since = until && (validYmd(end.year, start.month, start.day) <= until
+      ? validYmd(end.year, start.month, start.day)
+      : validYmd(end.year - 1, start.month, start.day));
+  } else if (start.year) {
+    since = validYmd(start.year, start.month, start.day);
+    until = since && (validYmd(start.year, end.month, end.day) >= since
+      ? validYmd(start.year, end.month, end.day)
+      : validYmd(start.year + 1, end.month, end.day));
+  } else {
+    until = mostRecentOccurrence(end, today, currentYear);
+    if (!until) return null;
+    const endYear = Number(until.slice(0, 4));
+    const sameYear = validYmd(endYear, start.month, start.day);
+    since = sameYear && sameYear <= until ? sameYear : validYmd(endYear - 1, start.month, start.day);
+  }
+  if (!since || !until || since > until) return null;
+  return { since, until };
+}
+
 // Resolves a vague period phrase to explicit dates, anchored to the real
 // current date — the year always comes from `now`, never from the phrase.
 // Returns { since, until, label, recognized }. An unrecognized phrase is
@@ -111,7 +242,7 @@ export function formatRangeHuman(since, until) {
 export function resolveRelativeDatePhrase(phrase, now = new Date(), timeZone = CHECKIN_TIMEZONE) {
   const today = todayYmd(now, timeZone);
   const yesterday = addDaysYmd(today, -1);
-  const p = String(phrase || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const p = String(phrase || "").trim().toLowerCase().replace(/\s+/g, " ").replace(/[.!?]+$/, "").replace(/^(?:for|on) /, "");
   const daysInMonth = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
   const { year, month } = partsInTimezone(now, timeZone);
 
@@ -147,15 +278,61 @@ export function resolveRelativeDatePhrase(phrase, now = new Date(), timeZone = C
       const last = ymdFromParts({ year: prevYear, month: prevMonth, day: daysInMonth(prevYear, prevMonth) });
       return { since: first, until: last, label: `last month (${formatRangeHuman(first, last)})`, recognized: true };
     }
+    case "previous week":
+    case "week before":
+    case "the week before":
+      return { since: addDaysYmd(today, -14), until: addDaysYmd(today, -8), label: `the week before (${formatRangeHuman(addDaysYmd(today, -14), addDaysYmd(today, -8))})`, recognized: true };
+    case "previous month":
+      return resolveRelativeDatePhrase("last month", now, timeZone);
     default:
-      return {
-        since: addDaysYmd(today, -7),
-        until: yesterday,
-        label: `the last 7 days (${formatRangeHuman(addDaysYmd(today, -7), yesterday)})`,
-        recognized: false,
-        fallbackNote: `I did not recognise "${phrase}" as a period, so I used the last 7 days.`,
-      };
+      break;
   }
+
+  // "last 14 days", "past 3 weeks" — any count, same convention as
+  // "last 7 days": the N days ending yesterday, never the partial today.
+  const counted = p.match(/^(?:last|past) (\d{1,3}) (day|days|week|weeks)$/);
+  if (counted) {
+    const n = Number(counted[1]) * (counted[2].startsWith("week") ? 7 : 1);
+    if (n >= 1 && n <= 366) {
+      const since = addDaysYmd(today, -n);
+      return { since, until: yesterday, label: `the last ${n} days (${formatRangeHuman(since, yesterday)})`, recognized: true };
+    }
+  }
+
+  // A named range ("oct 3 to oct 9"), then a single named date
+  // ("5 december") — year-less forms resolve to their most recent
+  // occurrence, explicit years are honoured exactly as written.
+  const range = resolveNamedRange(p, today, year);
+  if (range) {
+    return { ...range, label: formatRangeHuman(range.since, range.until), recognized: true };
+  }
+  const single = resolveNamedDate(parseNamedDate(p), today, year);
+  if (single) {
+    return { since: single, until: single, label: formatYmdHuman(single), recognized: true };
+  }
+
+  // A bare month ("december", "in october"): the most recent such month,
+  // capped at yesterday when it is the current month.
+  const bareMonth = p.match(/^(?:in )?([a-z]+)(?: (\d{4}))?$/);
+  if (bareMonth && monthFromName(bareMonth[1])) {
+    const m = monthFromName(bareMonth[1]);
+    let y = bareMonth[2] ? Number(bareMonth[2]) : year;
+    if (!bareMonth[2] && m > month) y -= 1;
+    const first = ymdFromParts({ year: y, month: m, day: 1 });
+    const last = ymdFromParts({ year: y, month: m, day: daysInMonth(y, m) });
+    const until = last > yesterday ? yesterday : last;
+    if (first <= until) {
+      return { since: first, until, label: formatRangeHuman(first, until), recognized: true };
+    }
+  }
+
+  return {
+    since: addDaysYmd(today, -7),
+    until: yesterday,
+    label: `the last 7 days (${formatRangeHuman(addDaysYmd(today, -7), yesterday)})`,
+    recognized: false,
+    fallbackNote: `I did not recognise "${phrase}" as a period, so I used the last 7 days.`,
+  };
 }
 
 // Plain percent change between two real totals — null on a zero base
