@@ -22,7 +22,7 @@ const db = (await import("../db.js")).default;
 const { cryptoRandom } = await import("../middleware.js");
 const { saveConnection, updateConnectionMeta, getConnection } = await import("../integrations/manager.js");
 const { gatherBusinessSnapshot, matchLinkedProduct, deriveRequestedProductFromMessage, searchCatalogueForProduct, resolveNamedProductForCreativeAnswer, targetedSearchKeywords } = await import("../agents/metaExpertV2/businessSnapshot.js");
-const { gatherPerformanceBreakdown, formatRangeLabel } = await import("../agents/metaExpertV2/performanceBreakdown.js");
+const { gatherPerformanceBreakdown, formatRangeLabel, resolveDateParams } = await import("../agents/metaExpertV2/performanceBreakdown.js");
 const meta = await import("../integrations/meta/api.js");
 const { buildStrategy, reviseStrategy, pixelSummaryValue, campaignNameForStrategy } = await import("../agents/metaExpertV2/strategyBuilder.js");
 const { executeStrategy } = await import("../agents/metaExpertV2/executor.js");
@@ -14870,6 +14870,121 @@ async function run() {
         "execute must throw the plain-language account error, never a cryptic Meta code",
       );
       assert.equal(writes.length, 0, "nothing may be created when the account is unhealthy");
+    } finally {
+      restoreFetch();
+    }
+  });
+
+
+  // --- Round 70: vague dates ("last week", "5 December") ----------------
+  // The performance tool used to make the MODEL convert the user's words
+  // into since/until YYYY-MM-DD; the model guessed a year and Meta
+  // rejected the call (#3018) or returned the wrong year. The phrase now
+  // travels verbatim as `period` and the server resolves it, anchored to
+  // the real current date in Asia/Karachi — the same discipline the
+  // daily check-in already had, extended to named dates and ranges.
+  const VAGUE_NOW = new Date("2026-12-15T05:00:00Z"); // 10:00 PKT, 15 Dec 2026
+
+  await check("[round 70] year-less named dates resolve to their most recent occurrence — past this year stays this year, future this year steps back", async () => {
+    const dec5 = resolveRelativeDatePhrase("5 December", VAGUE_NOW);
+    assert.deepEqual([dec5.since, dec5.until, dec5.recognized], ["2026-12-05", "2026-12-05", true], "5 December asked on 15 Dec 2026 is 5 Dec 2026");
+    assert.equal(dec5.label, "5 Dec 2026", "the label always carries the resolved year");
+    const dec20 = resolveRelativeDatePhrase("20 December", VAGUE_NOW);
+    assert.deepEqual([dec20.since, dec20.until], ["2025-12-20", "2025-12-20"], "20 December has not happened yet in 2026, so it means 20 Dec 2025 — never a future window");
+    assert.equal(resolveRelativeDatePhrase("December 5th", VAGUE_NOW).since, "2026-12-05");
+    assert.equal(resolveRelativeDatePhrase("5 Dec 2025", VAGUE_NOW).since, "2025-12-05", "an explicit year is honoured exactly as written");
+    assert.equal(resolveRelativeDatePhrase("2026-12-05", VAGUE_NOW).since, "2026-12-05", "explicit ISO dates keep working");
+    assert.equal(resolveRelativeDatePhrase("29 February", VAGUE_NOW).since, "2024-02-29", "29 Feb resolves to the last real leap day, never an invalid date");
+    assert.equal(resolveRelativeDatePhrase("31 February", VAGUE_NOW).recognized, false, "an impossible date falls back with a note, never a fabricated window");
+  });
+
+  await check("[round 70] vague phrases and named ranges resolve server-side: last week, yesterday, last month, Oct 3 to Oct 9, year-crossing ranges", async () => {
+    assert.deepEqual(
+      (({ since, until }) => [since, until])(resolveRelativeDatePhrase("last week", VAGUE_NOW)),
+      ["2026-12-08", "2026-12-14"],
+      "last week = the 7 days ending yesterday, the existing check-in convention",
+    );
+    assert.equal(resolveRelativeDatePhrase("yesterday", VAGUE_NOW).since, "2026-12-14");
+    assert.deepEqual(
+      (({ since, until }) => [since, until])(resolveRelativeDatePhrase("last month", VAGUE_NOW)),
+      ["2026-11-01", "2026-11-30"],
+    );
+    for (const phrase of ["Oct 3 to Oct 9", "oct 3-9", "3-9 october", "3 October to 9 October"]) {
+      assert.deepEqual(
+        (({ since, until }) => [since, until])(resolveRelativeDatePhrase(phrase, VAGUE_NOW)),
+        ["2026-10-03", "2026-10-09"],
+        `"${phrase}" is the Oct 3-9 2026 window — no guessed 2023, no #3018`,
+      );
+    }
+    assert.deepEqual(
+      (({ since, until }) => [since, until])(resolveRelativeDatePhrase("28 December to 3 January", VAGUE_NOW)),
+      ["2025-12-28", "2026-01-03"],
+      "a December-to-January range crosses the year boundary correctly",
+    );
+    assert.deepEqual(
+      (({ since, until }) => [since, until])(resolveRelativeDatePhrase("last 14 days", VAGUE_NOW)),
+      ["2026-12-01", "2026-12-14"],
+    );
+    const unknown = resolveRelativeDatePhrase("sometime in spring", VAGUE_NOW);
+    assert.equal(unknown.recognized, false);
+    assert.ok(unknown.fallbackNote, "the fallback is reported, never silent");
+  });
+
+  await check("[round 70] performance breakdown resolves period server-side and sends explicit dates to Meta — the model never converts a phrase itself", async () => {
+    // Unit level: period wins, named since/until are normalised, explicit
+    // ISO ranges pass through untouched, garbage is a loud error.
+    assert.deepEqual(
+      resolveDateParams({ period: "5 December", now: VAGUE_NOW }),
+      { since: "2026-12-05", until: "2026-12-05", requestedExplicitRange: true, periodPhrase: "5 December", periodLabel: "5 Dec 2026" },
+    );
+    assert.deepEqual(
+      resolveDateParams({ since: "2026-10-01", until: "2026-10-07", now: VAGUE_NOW }),
+      { since: "2026-10-01", until: "2026-10-07", requestedExplicitRange: true },
+      "explicit full dates still work exactly as before",
+    );
+    assert.deepEqual(
+      resolveDateParams({ since: "5 December", until: "10 December", now: VAGUE_NOW }),
+      { since: "2026-12-05", until: "2026-12-10", requestedExplicitRange: true },
+      "named dates sent as since/until are resolved server-side too",
+    );
+    assert.throws(
+      () => resolveDateParams({ since: "2026-12-10", until: "2026-12-05", now: VAGUE_NOW }),
+      (err) => err.code === "META_V2_DATE_RANGE_INVALID",
+      "a reversed range is a loud error, never a wrong window sent to Meta",
+    );
+    const fallback = resolveDateParams({ period: "sometime in spring", now: VAGUE_NOW });
+    assert.equal(fallback.requestedExplicitRange, false);
+    assert.ok(fallback.fallbackNote, "an unrecognised phrase reports its fallback");
+
+    // Gather level: "show me 5 December results" reaches Meta as an
+    // explicit 2026-12-05 time_range — no date_preset, no guessed year.
+    let lastInsightsUrl = null;
+    mockFetch(async (url) => {
+      const u = new URL(url);
+      const path = u.pathname.replace(/^\/v[\d.]+/, "");
+      if (path === `/${CAMPAIGN_ID}` && u.searchParams.get("fields")?.includes("account_id")) return jsonResponse(perfCampaignDetails()[CAMPAIGN_ID]);
+      if (path === "/act_1" && u.searchParams.get("fields")?.includes("currency")) return jsonResponse({ id: "act_1", currency: "PKR" });
+      if (path.endsWith("/insights")) {
+        lastInsightsUrl = u.toString();
+        const level = u.searchParams.get("level");
+        if (level === "adset" || level === "ad") return jsonResponse({ data: [] });
+        return jsonResponse({ data: [{ spend: "100", clicks: "10", impressions: "1000", reach: "900", frequency: "1.1", actions: [], action_values: [], date_start: "2026-12-05", date_stop: "2026-12-05" }] });
+      }
+      if (path.endsWith("/adsets") || path.endsWith("/ads")) return jsonResponse({ data: [] });
+      return jsonResponse({ error: { message: `Unmocked GET path in test: ${path}` } }, 400);
+    });
+    try {
+      const result = await gatherPerformanceBreakdown("fake-token", { campaignId: CAMPAIGN_ID, period: "5 December", now: VAGUE_NOW });
+      const timeRange = JSON.parse(new URL(lastInsightsUrl).searchParams.get("time_range"));
+      assert.deepEqual(timeRange, { since: "2026-12-05", until: "2026-12-05" }, "Meta is asked for 5 Dec 2026 exactly");
+      assert.ok(!lastInsightsUrl.includes("date_preset="), "no preset stands in for the named day");
+      assert.equal(result.dateRange.periodLabel, "5 Dec 2026");
+      assert.equal(result.dateRange.requestedExplicitRange, true);
+
+      const week = await gatherPerformanceBreakdown("fake-token", { campaignId: CAMPAIGN_ID, period: "last week", now: VAGUE_NOW });
+      const weekRange = JSON.parse(new URL(lastInsightsUrl).searchParams.get("time_range"));
+      assert.deepEqual(weekRange, { since: "2026-12-08", until: "2026-12-14" }, "last week reaches Meta as the explicit 7 days ending yesterday");
+      assert.equal(week.dateRange.periodLabel, "the last 7 days (8 Dec to 14 Dec 2026)");
     } finally {
       restoreFetch();
     }
