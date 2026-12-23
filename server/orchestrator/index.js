@@ -222,8 +222,14 @@ const PERFORMANCE_BACKED_TOOLS = [
   // trip on a verbatim check-in reply and nudge the model to call
   // get_performance_breakdown and write its own summary instead.
   "meta_expert_v2.get_daily_checkin",
+  // Phase 3 — scale/pause proposals/applies quote real ad-set numbers
+  // and the user's own target; a reply presenting them is backed.
+  "meta_expert_v2.propose_scale_pause",
+  "meta_expert_v2.apply_scale_pause",
+  "meta_expert_v2.get_target_cost_per_order",
+  "meta_expert_v2.set_target_cost_per_order",
 ];
-const AD_SET_GRANULAR_TOOLS = ["meta_expert_v2.get_performance_breakdown", "meta_expert_v2.propose_campaign_edit", "meta_expert_v2.apply_campaign_edit", "meta_expert_v2.get_daily_checkin"];
+const AD_SET_GRANULAR_TOOLS = ["meta_expert_v2.get_performance_breakdown", "meta_expert_v2.propose_campaign_edit", "meta_expert_v2.apply_campaign_edit", "meta_expert_v2.get_daily_checkin", "meta_expert_v2.propose_scale_pause", "meta_expert_v2.apply_scale_pause"];
 
 // priorAssistantFigures (built once per orchestrate() call from `history`
 // — see this gate's call site) is every performance figure the ASSISTANT
@@ -316,6 +322,11 @@ const MAX_DAILY_CHECKIN_VERBATIM_NUDGES = 1;
 const CHECKIN_BLOCKED_ACTION_TOOLS = new Set([
   "meta_expert_v2.propose_campaign_edit",
   "meta_expert_v2.apply_campaign_edit",
+  // Phase 3 — the check-in's scale/pause section is words only; storing
+  // or applying a proposal in the same turn would be the unprompted
+  // edit PR #18 forbids. The user replies first.
+  "meta_expert_v2.propose_scale_pause",
+  "meta_expert_v2.apply_scale_pause",
   "meta_expert_v2.execute_strategy",
   "meta_expert_v2.build_strategy",
   "meta_expert_v2.revise_strategy",
@@ -1375,6 +1386,22 @@ export function checkV2CampaignEditApprovalGate({ userId, conversationId, userMe
   }
   if (!messageIndicatesStrongExecutionApproval(userMessage)) {
     return 'The user has not explicitly approved this campaign edit in their latest message. Present (or re-present) the proposed changes and wait for clear approval language (e.g. "approve", "proceed", "yes, apply it") before calling meta_expert_v2.apply_campaign_edit.';
+  }
+  return null;
+}
+
+// Phase 3 (scale/pause) — same explicit-approval-this-turn discipline
+// as the campaign-edit gate above, for a pending scale_pause proposal:
+// scaling a budget or pausing a running ad set is a real mutation and
+// must never be implied by a bare "yes" answering another question.
+export function checkV2ScalePauseApprovalGate({ userId, conversationId, userMessage, destinationUrlJustAutoConfirmedThisTurn = false, pendingCreativeJustAutoConfirmedThisTurn = false }) {
+  const active = getActiveStrategyForConversation(userId, conversationId);
+  if (!active || active.strategy?.mode !== "scale_pause") return null;
+  if (destinationUrlJustAutoConfirmedThisTurn || pendingCreativeJustAutoConfirmedThisTurn) {
+    return "This message was just used to confirm the destination URL or the creative — that confirmation is NOT approval to apply the scale/pause changes, and apply_scale_pause has been blocked. Tell the user plainly: nothing has been changed yet, and they need to say \"approve\" (or \"yes, apply it\") separately to actually apply them.";
+  }
+  if (!messageIndicatesStrongExecutionApproval(userMessage)) {
+    return 'The user has not explicitly approved these scale/pause changes in their latest message. Present (or re-present) the proposal and wait for clear approval language (e.g. "approve", "proceed", "yes, apply it") before calling meta_expert_v2.apply_scale_pause.';
   }
   return null;
 }
@@ -4073,6 +4100,12 @@ export async function orchestrate({ userId, agentId, conversationId, userMessage
         const editGateError = checkV2CampaignEditApprovalGate({ userId, conversationId, userMessage, destinationUrlJustAutoConfirmedThisTurn, pendingCreativeJustAutoConfirmedThisTurn });
         if (editGateError) {
           outcome = { status: "failed", error: editGateError };
+        }
+      } else if (call.toolName === "meta_expert_v2.apply_scale_pause") {
+        // Phase 3 — same pre-dispatch approval gate as apply_campaign_edit.
+        const scalePauseGateError = checkV2ScalePauseApprovalGate({ userId, conversationId, userMessage, destinationUrlJustAutoConfirmedThisTurn, pendingCreativeJustAutoConfirmedThisTurn });
+        if (scalePauseGateError) {
+          outcome = { status: "failed", error: scalePauseGateError };
         }
       } else if (call.toolName === "meta_expert.create_campaign_plan") {
         const gate = checkCreatePlanRetryGate({

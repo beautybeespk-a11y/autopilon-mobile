@@ -1032,6 +1032,12 @@ export function fingerprintStrategy(strategy = {}) {
   // so their fingerprints are unchanged by this.
   normalized.requestedChanges = strategy.requestedChanges ? stableJson(strategy.requestedChanges) : null;
   normalized.targetStrategyId = strategy.targetStrategyId ?? null;
+  // Phase 3 (scale/pause): a scale_pause row's identity IS its actions
+  // judged against the user's target — without them, an approval for
+  // one batch would validate a different batch. Other modes never
+  // carry these fields, so their fingerprints are unchanged.
+  normalized.scalePauseActions = strategy.actions ? stableJson(strategy.actions) : null;
+  normalized.targetCostPerOrder = strategy.targetCostPerOrder ?? null;
   normalized.creative_strategy = strategy.creative_strategy ? stableJson(strategy.creative_strategy) : null;
   normalized.content_selector = strategy.content_selector ? stableJson(strategy.content_selector) : null;
   normalized.destination_url = strategy.destination_url ?? null;

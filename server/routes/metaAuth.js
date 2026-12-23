@@ -251,4 +251,38 @@ router.post("/default-pixel", requireAuth, async (req, res) => {
   }
 });
 
+// Phase 3 (scale/pause rules) — the user's OWN target cost per order,
+// per user/business, never a platform default. GET reads it from the
+// same meta.defaults the agent reads; POST sets/clears it deliberately
+// from settings (chat can also save the number the user states —
+// scalePauseRules.js verifies it against their own words first).
+router.get("/target-cost-per-order", requireAuth, (req, res) => {
+  const conn = getConnection(req.session.userId, "meta_ads");
+  const value = JSON.parse(conn?.meta || "{}").defaults?.targetCostPerOrder;
+  const num = Number(value);
+  res.json({ targetCostPerOrder: Number.isFinite(num) && num > 0 ? num : null });
+});
+
+router.post("/target-cost-per-order", requireAuth, (req, res) => {
+  const { targetCostPerOrder } = req.body || {};
+  const setDefault = (value) => {
+    const conn = getConnection(req.session.userId, "meta_ads");
+    const currentDefaults = JSON.parse(conn?.meta || "{}").defaults || {};
+    return updateConnectionMeta(req.session.userId, "meta_ads", { defaults: { ...currentDefaults, targetCostPerOrder: value } });
+  };
+  if (targetCostPerOrder === null || targetCostPerOrder === undefined || targetCostPerOrder === "") {
+    const updated = setDefault(null);
+    if (!updated) return res.status(400).json({ error: "Meta Ads is not connected." });
+    return res.json({ targetCostPerOrder: null });
+  }
+  const num = Number(targetCostPerOrder);
+  if (!Number.isFinite(num) || num <= 0) {
+    return res.status(400).json({ error: "Target cost per order must be a real, positive number." });
+  }
+  const updated = setDefault(num);
+  if (!updated) return res.status(400).json({ error: "Meta Ads is not connected." });
+  logActivity(db, req.session.userId, "integration_updated", `Set target cost per order for Meta Ads scale/pause rules: ${num}`);
+  res.json({ targetCostPerOrder: num });
+});
+
 export default router;

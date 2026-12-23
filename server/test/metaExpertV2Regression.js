@@ -35,11 +35,12 @@ const { validateStrategyStructure, deriveBudgetFromUserMessageIfMissing } = awai
 const { checkCreativeProductMatchPolicy } = await import("../agents/metaExpertV2/policy.js");
 const { checkAccountHealth, checkAccountHealthCached, clearAccountHealthCache } = await import("../agents/metaExpertV2/accountHealth.js");
 const { gatherDailyCheckin, renderDailyCheckinReport, buildCheckinRecommendation } = await import("../agents/metaExpertV2/dailyCheckin.js");
+const { evaluateScalePause, getTargetCostPerOrder, setTargetCostPerOrder, userMessageStatesTarget, proposeScalePause, applyScalePause } = await import("../agents/metaExpertV2/scalePauseRules.js");
 const { resolveCheckinWindows, resolveRelativeDatePhrase, weeklySlicesBackFrom, todayYmd, addDaysYmd } = await import("../agents/metaExpertV2/relativeDates.js");
 const { resolveMessageAgentId } = await import("../orchestrator/chatAgentResolution.js");
 const { resolvePendingQuestionAnswer } = await import("../orchestrator/index.js");
 const { logger } = await import("../config/logger.js");
-const { checkV2ExecutionApprovalGate, checkV2CampaignEditApprovalGate, checkCreativeRevisionRequiredGate, checkComparisonDeltaMismatchGate, checkRecommendationPriceMismatchGate, checkDailyCheckinVerbatimGate, checkPerformanceDataClaimWithoutCallGate, checkCheckinActionBlock, orchestrate } = await import("../orchestrator/index.js");
+const { checkV2ExecutionApprovalGate, checkV2CampaignEditApprovalGate, checkCreativeRevisionRequiredGate, checkComparisonDeltaMismatchGate, checkRecommendationPriceMismatchGate, checkDailyCheckinVerbatimGate, checkPerformanceDataClaimWithoutCallGate, checkCheckinActionBlock, checkV2ScalePauseApprovalGate, orchestrate } = await import("../orchestrator/index.js");
 const { getTool, listToolsForSkills } = await import("../tools/registry.js");
 const { runTool, resumeAfterConfirmation } = await import("../orchestrator/executor.js");
 const { listTemplates, installTemplate, AGENT_TEMPLATES } = await import("../orchestrator/agentLibrary.js");
@@ -191,6 +192,10 @@ function metaRouter({
       // at all. Matches Meta's real response shape for this kind of call
       // ({success:true}, not an id).
       const updateMatch = path.match(/^\/(\d+)$/);
+      // Phase 3 — updating a roster ad set (scale budget / pause) merges
+      // into the roster entry itself, so the read-back GET reflects it.
+      const rosterEntry = updateMatch ? adSetRoster.find((a) => String(a.id) === updateMatch[1]) : null;
+      if (rosterEntry) { Object.assign(rosterEntry, writeBody); return jsonResponse({ success: true }); }
       if (updateMatch && recordsById.has(updateMatch[1])) {
         const existing = recordsById.get(updateMatch[1]);
         recordsById.set(updateMatch[1], { path: existing.path, body: { ...existing.body, ...writeBody } });
@@ -258,6 +263,11 @@ function metaRouter({
       if (postDetails[postId]) return jsonResponse(postDetails[postId]);
       const listed = (posts || []).find((p) => p.id === postId) || (igPosts || []).find((p) => p.id === postId);
       if (listed) return jsonResponse(listed);
+    }
+    // Phase 3 — single ad-set GET for a roster entry (getAdSet).
+    if (pageFieldsMatch) {
+      const rosterEntry = adSetRoster.find((a) => String(a.id) === pageFieldsMatch[1]);
+      if (rosterEntry) return jsonResponse(rosterEntry);
     }
     if (pageFieldsMatch && recordsById.has(pageFieldsMatch[1])) {
       const id = pageFieldsMatch[1];
@@ -531,11 +541,11 @@ async function run() {
   // The actual isolation property this test protects (no raw meta.*
   // mutation tool ever reaches a V2-only agent) is unchanged; only the
   // real, intended V2 tool count grew.
-  await check("[isolation] listToolsForSkills(['meta_expert_v2']) exposes ONLY the 8 V2 tools — no raw meta.* mutation tools", () => {
+  await check("[isolation] listToolsForSkills(['meta_expert_v2']) exposes ONLY the 12 V2 tools — no raw meta.* mutation tools", () => {
     const names = listToolsForSkills(["meta_expert_v2"]).map((t) => t.name);
     assert.deepEqual(names.sort(), [
-      "meta_expert_v2.apply_campaign_edit", "meta_expert_v2.build_strategy", "meta_expert_v2.execute_strategy",
-      "meta_expert_v2.get_business_snapshot", "meta_expert_v2.get_daily_checkin", "meta_expert_v2.get_performance_breakdown", "meta_expert_v2.propose_campaign_edit", "meta_expert_v2.revise_strategy",
+      "meta_expert_v2.apply_campaign_edit", "meta_expert_v2.apply_scale_pause", "meta_expert_v2.build_strategy", "meta_expert_v2.execute_strategy",
+      "meta_expert_v2.get_business_snapshot", "meta_expert_v2.get_daily_checkin", "meta_expert_v2.get_performance_breakdown", "meta_expert_v2.get_target_cost_per_order", "meta_expert_v2.propose_campaign_edit", "meta_expert_v2.propose_scale_pause", "meta_expert_v2.revise_strategy", "meta_expert_v2.set_target_cost_per_order",
     ]);
   });
 
@@ -13489,7 +13499,7 @@ async function run() {
     });
     clearAccountHealthCache();
     mockFetch(metaRouter(e2eOpts));
-    const expectedReport = (await gatherDailyCheckin("fake-token", { now: e2eNow })).reportText;
+    const expectedReport = (await gatherDailyCheckin("fake-token", { now: e2eNow })).reportText
     restoreFetch();
     const userId = makeUser(`checkin-verbatim-${stamp}@example.com`);
     connectMeta(userId);
@@ -13536,7 +13546,7 @@ async function run() {
     });
     clearAccountHealthCache();
     mockFetch(metaRouter(e2eOpts));
-    const expectedReport = (await gatherDailyCheckin("fake-token", { now: e2eNow })).reportText;
+    const expectedReport = (await gatherDailyCheckin("fake-token", { now: e2eNow })).reportText
     restoreFetch();
     const userId = makeUser(`checkin-paraphrase-${stamp}@example.com`);
     connectMeta(userId);
@@ -13658,7 +13668,11 @@ async function run() {
     });
     clearAccountHealthCache();
     mockFetch(metaRouter(e2eOpts));
-    const expectedReport = (await gatherDailyCheckin("fake-token", { now: e2eNow })).reportText;
+    // Phase 3: the real check-in runs with a userId who has no saved
+    // target, so the report carries the one target question after the
+    // recommendation — the expected report includes it verbatim.
+    const expectedReport = (await gatherDailyCheckin("fake-token", { now: e2eNow })).reportText
+      + "\n\nOne question so I can judge scale/pause for you: what is your target cost per order? Every business has its own number — for example, if you make 500 profit per order, a target around 300 keeps healthy margin. Tell me your number and I will save it and check every running ad set against it.";
     restoreFetch();
     // The fixture must actually carry the live trigger: the
     // zero-conversion recommendation with the "I will propose" wording
@@ -14985,6 +14999,159 @@ async function run() {
       const weekRange = JSON.parse(new URL(lastInsightsUrl).searchParams.get("time_range"));
       assert.deepEqual(weekRange, { since: "2026-12-08", until: "2026-12-14" }, "last week reaches Meta as the explicit 7 days ending yesterday");
       assert.equal(week.dateRange.periodLabel, "the last 7 days (8 Dec to 14 Dec 2026)");
+    } finally {
+      restoreFetch();
+    }
+  });
+
+
+  // --- Phase 3: scale/pause rules (per-user target, approval-gated) ---
+  await check("[phase3] evaluateScalePause: winner scales +20%, loser pauses, small sample holds, paused ad set holds", () => {
+    const mk = (over) => ({ id: "1", name: "A", status: "ACTIVE", dailyBudgetMajor: 550, totals: { spend: 0, purchases: 0 }, rates: { cpa: null }, ...over });
+    const [winner, loser, zeroOrders, small, paused, noBudget] = evaluateScalePause([
+      mk({ id: "w", totals: { spend: 1400, purchases: 10 }, rates: { cpa: 140 } }),
+      mk({ id: "l", totals: { spend: 2000, purchases: 2 }, rates: { cpa: 1000 } }),
+      mk({ id: "z", totals: { spend: 1000, purchases: 0 } }),
+      mk({ id: "s", totals: { spend: 200, purchases: 2 }, rates: { cpa: 100 } }),
+      mk({ id: "p", status: "PAUSED", totals: { spend: 5000, purchases: 0 } }),
+      mk({ id: "n", dailyBudgetMajor: null, totals: { spend: 1400, purchases: 10 }, rates: { cpa: 140 } }),
+    ], 300);
+    assert.equal(winner.verdict, "scale");
+    assert.equal(winner.proposedDailyBudget, 660, "550 +20%");
+    assert.equal(loser.verdict, "pause", "CPA 1000 > 1.5x300 on spend >= 3x300");
+    assert.equal(zeroOrders.verdict, "pause", "spend 1000 >= 3x300 with 0 orders");
+    assert.equal(small.verdict, "hold", "2 orders is not proof");
+    assert.equal(paused.verdict, "hold", "only running ad sets are judged");
+    assert.equal(noBudget.verdict, "hold", "no daily budget of its own to raise");
+    assert.deepEqual(evaluateScalePause([winner], null), [], "no target = no verdicts, never a platform default");
+  });
+
+  await check("[phase3] target is per-user: saved for one user, absent for another; chat save verifies the user's own words", async () => {
+    const userA = makeUser(`v2-phase3-target-a-${stamp}@example.com`);
+    const userB = makeUser(`v2-phase3-target-b-${stamp}@example.com`);
+    connectMeta(userA); connectMeta(userB);
+    assert.equal(getTargetCostPerOrder(userA), null);
+    const setTool = getTool("meta_expert_v2.set_target_cost_per_order");
+    const invented = await setTool.execute({ targetCostPerOrder: 300 }, { userId: userA, userMessage: "scale my winners" });
+    assert.equal(invented.valid, false, "a number the user never stated is refused");
+    assert.equal(getTargetCostPerOrder(userA), null);
+    const saved = await setTool.execute({ targetCostPerOrder: 300 }, { userId: userA, userMessage: "my target is 300 per order" });
+    assert.equal(saved.valid, true);
+    assert.equal(getTargetCostPerOrder(userA), 300);
+    assert.equal(getTargetCostPerOrder(userB), null, "per-user: B never inherits A's number");
+    assert.ok(userMessageStatesTarget("target 1,250 please", 1250));
+    assert.equal(setTargetCostPerOrder(userA, null), true);
+    assert.equal(getTargetCostPerOrder(userA), null, "settings clear works");
+  });
+
+  await check("[phase3] propose stores a proposal and changes nothing; apply needs approval, then scales + pauses with read-back", async () => {
+    const userId = makeUser(`v2-phase3-apply-${stamp}@example.com`);
+    connectMeta(userId);
+    setTargetCostPerOrder(userId, 300);
+    const conversationId = `conv-${cryptoRandom()}`;
+    const writes = [];
+    const adSetRoster = [
+      { id: "111", name: "Winner Broad", status: "ACTIVE", campaign_id: "999", daily_budget: "55000" },
+      { id: "222", name: "Loser Retargeting", status: "ACTIVE", campaign_id: "999", daily_budget: "40000" },
+    ];
+    const rows = [
+      { adset_id: "111", adset_name: "Winner Broad", campaign_id: "999", campaign_name: "Sales", spend: "1400", clicks: "100", impressions: "10000", reach: "8000", actions: [{ action_type: "purchase", value: "10" }], action_values: [{ action_type: "purchase", value: "30000" }] },
+      { adset_id: "222", adset_name: "Loser Retargeting", campaign_id: "999", campaign_name: "Sales", spend: "2000", clicks: "80", impressions: "9000", reach: "7000", actions: [{ action_type: "purchase", value: "2" }], action_values: [{ action_type: "purchase", value: "5000" }] },
+    ];
+    mockFetch(metaRouter({
+      adAccounts: [{ id: "act_1", name: "A", currency: "PKR" }],
+      campaigns: [{ id: "999", name: "Sales", status: "ACTIVE" }],
+      adSetRoster, adSetLevelInsights: { act_1: rows }, writes,
+    }));
+    try {
+      const proposal = await proposeScalePause({ userId, conversationId, accessToken: "fake-token" });
+      assert.equal(proposal.ok, true);
+      assert.equal(proposal.actionable, 2);
+      assert.match(proposal.recommendationText, /Scale: Winner Broad/);
+      assert.match(proposal.recommendationText, /Pause: Loser Retargeting/);
+      assert.match(proposal.recommendationText, /your target PKR 300\.00 per order/);
+      assert.equal(writes.length, 0, "propose changes nothing in Meta");
+      // Approval gate: bare yes blocked, strong approval passes.
+      assert.ok(checkV2ScalePauseApprovalGate({ userId, conversationId, userMessage: "yes" }), "bare yes is not approval");
+      assert.equal(checkV2ScalePauseApprovalGate({ userId, conversationId, userMessage: "approve" }), null);
+      await assert.rejects(
+        applyScalePause({ userId, conversationId, accessToken: "fake-token", userMessage: "yes" }),
+        (err) => err.code === "META_V2_EDIT_NOT_APPROVED",
+      );
+      assert.equal(writes.length, 0, "unapproved apply mutates nothing");
+      const applied = await applyScalePause({ userId, conversationId, accessToken: "fake-token", userMessage: "approve" });
+      assert.equal(applied.applied.length, 2);
+      assert.equal(adSetRoster[0].daily_budget, 66000, "550 -> 660/day in minor units");
+      assert.equal(adSetRoster[1].status, "PAUSED");
+      assert.equal(getStoredStrategy(userId, proposal.strategyId).status, "executed");
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  await check("[phase3] propose without a target asks the one question and stores nothing; drift refuses the whole batch", async () => {
+    const userId = makeUser(`v2-phase3-drift-${stamp}@example.com`);
+    connectMeta(userId);
+    const conversationId = `conv-${cryptoRandom()}`;
+    const writes = [];
+    const adSetRoster = [{ id: "111", name: "Winner Broad", status: "ACTIVE", campaign_id: "999", daily_budget: "55000" }];
+    const rows = [{ adset_id: "111", adset_name: "Winner Broad", campaign_id: "999", campaign_name: "Sales", spend: "1400", clicks: "100", impressions: "10000", reach: "8000", actions: [{ action_type: "purchase", value: "10" }], action_values: [{ action_type: "purchase", value: "30000" }] }];
+    mockFetch(metaRouter({
+      adAccounts: [{ id: "act_1", name: "A", currency: "PKR" }],
+      campaigns: [{ id: "999", name: "Sales", status: "ACTIVE" }],
+      adSetRoster, adSetLevelInsights: { act_1: rows }, writes,
+    }));
+    try {
+      const noTarget = await proposeScalePause({ userId, conversationId, accessToken: "fake-token" });
+      assert.equal(noTarget.ok, false);
+      assert.equal(noTarget.needsTarget, true);
+      assert.match(noTarget.recommendationText, /target cost per order/);
+      assert.equal(getActiveStrategyForConversation(userId, conversationId), null, "nothing stored without a target");
+      setTargetCostPerOrder(userId, 300);
+      const proposal = await proposeScalePause({ userId, conversationId, accessToken: "fake-token" });
+      assert.equal(proposal.actionable, 1);
+      adSetRoster[0].daily_budget = "70000"; // human changed it in Ads Manager
+      await assert.rejects(
+        applyScalePause({ userId, conversationId, accessToken: "fake-token", userMessage: "approve" }),
+        (err) => err.code === "META_V2_EDIT_DRIFT_BUDGET",
+      );
+      assert.equal(writes.length, 0, "drift refuses before any mutation");
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  await check("[phase3] daily check-in carries the separated scale/pause section; no target = one question; check-in stores nothing", async () => {
+    clearAccountHealthCache();
+    const userId = makeUser(`v2-phase3-checkin-${stamp}@example.com`);
+    connectMeta(userId);
+    const now = new Date();
+    const windows = resolveCheckinWindows(now);
+    const rows = [
+      { adset_id: "111", adset_name: "Winner Broad", campaign_id: "999", campaign_name: "Sales", spend: "1400", clicks: "100", impressions: "10000", reach: "8000", actions: [{ action_type: "purchase", value: "10" }], action_values: [{ action_type: "purchase", value: "30000" }] },
+    ];
+    const byRange = { [`${windows.last7Days.since}|${windows.last7Days.until}`]: rows };
+    const opts = {
+      adAccounts: [{ id: "act_1", name: "A", currency: "PKR" }],
+      campaigns: [{ id: "999", name: "Sales", status: "ACTIVE" }],
+      pages: [{ id: "111p", name: "Page" }], pixels: [],
+      adSetRoster: [{ id: "111", name: "Winner Broad", status: "ACTIVE", campaign_id: "999", daily_budget: "55000" }],
+      accountAdSetInsightsByRange: byRange,
+    };
+    mockFetch(metaRouter(opts));
+    try {
+      const asked = await gatherDailyCheckin("fake-token", { userId, now });
+      assert.match(asked.reportText, /what is your target cost per order\?/i, "no target saved: the check-in asks once");
+      setTargetCostPerOrder(userId, 300);
+      const result = await gatherDailyCheckin("fake-token", { userId, now });
+      assert.match(result.reportText, /Scale\/pause check \(last 7 days/);
+      assert.match(result.reportText, /Scale: Winner Broad/);
+      assert.match(result.reportText, /Nothing has been changed/);
+      assert.ok(result.reportText.indexOf("Today I recommend:") < result.reportText.indexOf("Scale/pause check"), "report first, proposals separated after");
+      const stored = db.prepare("SELECT COUNT(*) AS n FROM meta_v2_strategies WHERE userId = ?").get(userId);
+      assert.equal(stored.n, 0, "check-in is read-only: it stores no proposal (PR #18)");
+      assert.ok(checkCheckinActionBlock({ toolName: "meta_expert_v2.propose_scale_pause", checkinRanThisTurn: true }), "propose blocked in the check-in turn");
+      assert.ok(checkCheckinActionBlock({ toolName: "meta_expert_v2.apply_scale_pause", checkinRanThisTurn: true }), "apply blocked in the check-in turn");
     } finally {
       restoreFetch();
     }

@@ -59,6 +59,7 @@ import {
   addDaysYmd,
 } from "./relativeDates.js";
 import { logger } from "../../config/logger.js";
+import { getTargetCostPerOrder, gatherScalePauseVerdicts, renderScalePauseLines } from "./scalePauseRules.js";
 
 const MAX_SCAN_SLICES = 13; // ~91 days back — same bound as the 90-day activity probe in performanceBreakdown.js
 const ZERO_CONVERSION_CLICKS_THRESHOLD = 50; // same sample-size rule as performanceBreakdown.js 3B: zero purchases across 50 real clicks is a pattern worth naming, not bad luck
@@ -353,6 +354,15 @@ export function renderDailyCheckinReport(checkin) {
     lines.push("No ads have run in the last 90 days.");
   }
   lines.push(`Today I recommend: ${checkin.recommendation}`);
+  // Phase 3 — scale/pause proposals, clearly separated AFTER the
+  // report and recommendation (PR #18: report first, never an
+  // unprompted edit). Words only: the check-in stores nothing and
+  // changes nothing; the user replies and a separate propose/approve
+  // flow applies anything. No target saved yet = one plain question,
+  // because the rules are judged against the user's own number.
+  if (checkin.scalePauseLines?.length) {
+    lines.push("", ...checkin.scalePauseLines);
+  }
   return lines.join("\n");
 }
 
@@ -503,6 +513,26 @@ export async function gatherDailyCheckin(accessToken, { userId, campaignName, pe
   // it can never rest on a number the report does not show. Raw numbers
   // go in; the builder formats them itself (see its note).
   checkin.recommendation = buildCheckinRecommendation({ health, main, recentActivity, today, currency });
+  // Phase 3 section — only on the default last-7-days account-wide
+  // report with real activity (the window the rules are defined on).
+  // Fails open: a scale/pause lookup error never blocks the report.
+  checkin.scalePauseLines = [];
+  if (!period && !campaignName && main.hasActivity && userId) {
+    try {
+      const target = getTargetCostPerOrder(userId);
+      if (target == null) {
+        checkin.scalePauseLines = [
+          "One question so I can judge scale/pause for you: what is your target cost per order? Every business has its own number — for example, if you make 500 profit per order, a target around 300 keeps healthy margin. Tell me your number and I will save it and check every running ad set against it.",
+        ];
+      } else {
+        const gathered = await gatherScalePauseVerdicts(accessToken, { userId, entitiesForWindow: main.adSets, now });
+        checkin.scalePauseLines = renderScalePauseLines(gathered.verdicts, { ...gathered, currency: gathered.currency || currency });
+      }
+    } catch (err) {
+      logger.warn("meta_expert_v2.daily_checkin.scale_pause_open", { error: String(err?.message || err) });
+      checkin.scalePauseLines = [];
+    }
+  }
   checkin.reportText = renderDailyCheckinReport(checkin);
   return checkin;
 }
