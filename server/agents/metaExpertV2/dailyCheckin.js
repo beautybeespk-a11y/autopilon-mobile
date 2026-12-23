@@ -60,6 +60,7 @@ import {
 } from "./relativeDates.js";
 import { logger } from "../../config/logger.js";
 import { getTargetCostPerOrder, gatherScalePauseVerdicts, renderScalePauseLines } from "./scalePauseRules.js";
+import { buildLowerCostSection } from "./costLowering.js";
 
 const MAX_SCAN_SLICES = 13; // ~91 days back — same bound as the 90-day activity probe in performanceBreakdown.js
 const ZERO_CONVERSION_CLICKS_THRESHOLD = 50; // same sample-size rule as performanceBreakdown.js 3B: zero purchases across 50 real clicks is a pattern worth naming, not bad luck
@@ -363,6 +364,11 @@ export function renderDailyCheckinReport(checkin) {
   if (checkin.scalePauseLines?.length) {
     lines.push("", ...checkin.scalePauseLines);
   }
+  // Phase 3.1 — target is a ceiling, aim lower. Separated section
+  // after scale/pause; words only, same read-only discipline.
+  if (checkin.lowerCostLines?.length) {
+    lines.push("", ...checkin.lowerCostLines);
+  }
   return lines.join("\n");
 }
 
@@ -517,6 +523,7 @@ export async function gatherDailyCheckin(accessToken, { userId, campaignName, pe
   // report with real activity (the window the rules are defined on).
   // Fails open: a scale/pause lookup error never blocks the report.
   checkin.scalePauseLines = [];
+  checkin.lowerCostLines = [];
   if (!period && !campaignName && main.hasActivity && userId) {
     try {
       const target = getTargetCostPerOrder(userId);
@@ -527,10 +534,12 @@ export async function gatherDailyCheckin(accessToken, { userId, campaignName, pe
       } else {
         const gathered = await gatherScalePauseVerdicts(accessToken, { userId, entitiesForWindow: main.adSets, now });
         checkin.scalePauseLines = renderScalePauseLines(gathered.verdicts, { ...gathered, currency: gathered.currency || currency });
+        checkin.lowerCostLines = buildLowerCostSection({ main, prior, target, currency: gathered.currency || currency, verdicts: gathered.verdicts }).lines;
       }
     } catch (err) {
       logger.warn("meta_expert_v2.daily_checkin.scale_pause_open", { error: String(err?.message || err) });
       checkin.scalePauseLines = [];
+  checkin.lowerCostLines = [];
     }
   }
   checkin.reportText = renderDailyCheckinReport(checkin);

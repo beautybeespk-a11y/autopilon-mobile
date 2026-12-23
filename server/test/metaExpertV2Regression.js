@@ -36,6 +36,8 @@ const { checkCreativeProductMatchPolicy } = await import("../agents/metaExpertV2
 const { checkAccountHealth, checkAccountHealthCached, clearAccountHealthCache } = await import("../agents/metaExpertV2/accountHealth.js");
 const { gatherDailyCheckin, renderDailyCheckinReport, buildCheckinRecommendation } = await import("../agents/metaExpertV2/dailyCheckin.js");
 const { evaluateScalePause, getTargetCostPerOrder, setTargetCostPerOrder, userMessageStatesTarget, proposeScalePause, applyScalePause } = await import("../agents/metaExpertV2/scalePauseRules.js");
+const { buildLowerCostSection } = await import("../agents/metaExpertV2/costLowering.js");
+const { ratesFromTotals } = await import("../agents/metaExpertV2/performanceBreakdown.js");
 const { resolveCheckinWindows, resolveRelativeDatePhrase, weeklySlicesBackFrom, todayYmd, addDaysYmd } = await import("../agents/metaExpertV2/relativeDates.js");
 const { resolveMessageAgentId } = await import("../orchestrator/chatAgentResolution.js");
 const { resolvePendingQuestionAnswer } = await import("../orchestrator/index.js");
@@ -15152,6 +15154,74 @@ async function run() {
       assert.equal(stored.n, 0, "check-in is read-only: it stores no proposal (PR #18)");
       assert.ok(checkCheckinActionBlock({ toolName: "meta_expert_v2.propose_scale_pause", checkinRanThisTurn: true }), "propose blocked in the check-in turn");
       assert.ok(checkCheckinActionBlock({ toolName: "meta_expert_v2.apply_scale_pause", checkinRanThisTurn: true }), "apply blocked in the check-in turn");
+    } finally {
+      restoreFetch();
+    }
+  });
+
+
+  await check("[phase3.1] target is a ceiling: position/trend vs target + data-grounded strategies, labelled approval vs advice", async () => {
+    const ent = (id, name, spend, purchases, clicks, impressions, reach) => {
+      const totals = { spend, purchases, clicks, impressions, reach, revenue: purchases * 3000 };
+      return { id, name, campaignName: "Sales", totals, rates: ratesFromTotals(totals) };
+    };
+    const adSets = [ent("1", "Winner Broad", 1400, 10, 200, 10000, 3000), ent("2", "Pricey Retargeting", 1800, 4, 150, 9000, 3200)];
+    const totals = adSets.reduce((a, e) => ({ spend: a.spend + e.totals.spend, purchases: a.purchases + e.totals.purchases, clicks: a.clicks + e.totals.clicks, impressions: a.impressions + e.totals.impressions, reach: a.reach + e.totals.reach, revenue: a.revenue + e.totals.revenue }), { spend: 0, purchases: 0, clicks: 0, impressions: 0, reach: 0, revenue: 0 });
+    const main = { hasActivity: true, totals, rates: ratesFromTotals(totals), adSets };
+    const priorTotals = { spend: 3600, purchases: 9, clicks: 500, impressions: 15000, reach: 9000, revenue: 27000 };
+    const prior = { hasActivity: true, totals: priorTotals, rates: ratesFromTotals(priorTotals), adSets: [] };
+    const out = buildLowerCostSection({ main, prior, target: 300, currency: "PKR", verdicts: [] });
+    const text = out.lines.join("\n");
+    assert.match(text, /your ceiling is PKR 300\.00 per order/);
+    assert.match(text, /under your ceiling|at your ceiling|over your ceiling/);
+    assert.match(text, /Direction:/);
+    assert.match(text, /Shift budget to the cheaper orders \[needs your approval\]/);
+    assert.match(text, /Nothing here has been changed/);
+    // Advice-only conversion line when clicks don't convert.
+    const weakSets = [ent("1", "Clicky", 3000, 6, 900, 20000, 15000)];
+    const weakTotals = { spend: 3000, purchases: 6, clicks: 900, impressions: 20000, reach: 15000, revenue: 18000 };
+    const weak = buildLowerCostSection({ main: { hasActivity: true, totals: weakTotals, rates: ratesFromTotals(weakTotals), adSets: weakSets }, prior: null, target: 300, currency: "PKR" });
+    assert.match(weak.lines.join("\n"), /advice only/);
+    assert.ok(weak.strategies.some((x) => x.executable === false));
+  });
+
+  await check("[phase3.1] small sample = plain insufficient-data, no invented strategy; no activity/target = no section", async () => {
+    const totals = { spend: 200, purchases: 1, clicks: 20, impressions: 1000, reach: 900, revenue: 3000 };
+    const main = { hasActivity: true, totals, rates: ratesFromTotals(totals), adSets: [] };
+    const out = buildLowerCostSection({ main, prior: null, target: 300, currency: "PKR" });
+    assert.match(out.lines.join("\n"), /Not enough data yet/);
+    assert.equal(out.strategies.length, 0);
+    assert.equal(buildLowerCostSection({ main: { hasActivity: false }, target: 300 }).lines.length, 0);
+    assert.equal(buildLowerCostSection({ main, target: null }).lines.length, 0);
+  });
+
+  await check("[phase3.1] check-in carries separated lower-cost section after scale/pause, read-only", async () => {
+    clearAccountHealthCache();
+    const userId = makeUser(`v2-phase31-checkin-${stamp}@example.com`);
+    connectMeta(userId);
+    setTargetCostPerOrder(userId, 300);
+    const now = new Date();
+    const windows = resolveCheckinWindows(now);
+    const rows = [
+      { adset_id: "111", adset_name: "Winner Broad", campaign_id: "999", campaign_name: "Sales", spend: "1400", clicks: "200", impressions: "10000", reach: "8000", actions: [{ action_type: "purchase", value: "10" }], action_values: [{ action_type: "purchase", value: "30000" }] },
+      { adset_id: "222", adset_name: "Pricey Retargeting", campaign_id: "999", campaign_name: "Sales", spend: "1800", clicks: "150", impressions: "9000", reach: "7000", actions: [{ action_type: "purchase", value: "4" }], action_values: [{ action_type: "purchase", value: "12000" }] },
+    ];
+    mockFetch(metaRouter({
+      adAccounts: [{ id: "act_1", name: "A", currency: "PKR" }],
+      campaigns: [{ id: "999", name: "Sales", status: "ACTIVE" }],
+      pages: [{ id: "111p", name: "Page" }], pixels: [],
+      adSetRoster: [
+        { id: "111", name: "Winner Broad", status: "ACTIVE", campaign_id: "999", daily_budget: "55000" },
+        { id: "222", name: "Pricey Retargeting", status: "ACTIVE", campaign_id: "999", daily_budget: "40000" },
+      ],
+      accountAdSetInsightsByRange: { [`${windows.last7Days.since}|${windows.last7Days.until}`]: rows },
+    }));
+    try {
+      const result = await gatherDailyCheckin("fake-token", { userId, now });
+      assert.match(result.reportText, /Lower your cost per order \(your ceiling is PKR 300\.00/);
+      assert.ok(result.reportText.indexOf("Scale/pause check") < result.reportText.indexOf("Lower your cost per order"), "separated after scale/pause");
+      const stored = db.prepare("SELECT COUNT(*) AS n FROM meta_v2_strategies WHERE userId = ?").get(userId);
+      assert.equal(stored.n, 0, "check-in still stores nothing (PR #18)");
     } finally {
       restoreFetch();
     }
