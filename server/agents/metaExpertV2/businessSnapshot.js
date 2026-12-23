@@ -25,8 +25,8 @@ import * as meta from "../../integrations/meta/api.js";
 import * as wc from "../../integrations/woocommerce/api.js";
 import * as shopify from "../../integrations/shopify/api.js";
 import { trace } from "./diagnostics.js";
-import { findBestProductMatch, scoreAllProductsAgainstText, distinctiveTokens } from "./productMatching.js";
-import { sourcedPriceInfo, contentPriceInfo, parsePriceAmount } from "./priceGrounding.js";
+import { findBestProductMatch, findHighConfidencePriceMatch, scoreAllProductsAgainstText, distinctiveTokens } from "./productMatching.js";
+import { sourcedPriceInfo, contentPriceInfo, parsePriceAmount, notListedPriceInfo } from "./priceGrounding.js";
 
 // Stream A — was 12, which is the SAME bug class as the 5-post cap:
 // matchLinkedProduct() (below) and parseRequestedProduct()
@@ -483,7 +483,19 @@ const CAPTION_EXCERPT_LENGTH = 140;
 export function matchLinkedProduct(captionText, sampleProducts) {
   if (!captionText || !Array.isArray(sampleProducts) || !sampleProducts.length) return null;
   const match = findBestProductMatch(captionText, sampleProducts);
-  return match ? { name: match.name, price: parsePriceAmount(match.price), priceInfo: sourcedPriceInfo(match.price, "website"), category: match.category ?? null } : null;
+  if (!match) return null;
+  // Round 2: identity may use the token rule, but the PRICE only attaches
+  // on an exact/high-confidence, unambiguous match for THIS product.
+  // Otherwise linkedProduct carries no price at all, so neither the model
+  // nor any listing can quote another product's amount for this post.
+  const priceMatch = findHighConfidencePriceMatch(captionText, sampleProducts);
+  const priceIsForThisProduct = priceMatch && priceMatch.name === match.name;
+  return {
+    name: match.name,
+    price: priceIsForThisProduct ? parsePriceAmount(match.price) : null,
+    priceInfo: priceIsForThisProduct ? sourcedPriceInfo(match.price, "website") : notListedPriceInfo(),
+    category: match.category ?? null,
+  };
 }
 
 // Stream A — derives WHICH product the user is talking about, from their

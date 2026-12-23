@@ -23,6 +23,8 @@
 // strategy policy, and the orchestrator's final-reply gate all share ONE
 // definition of "sourced price" instead of drifting copies.
 
+import { distinctiveTokens } from "./productMatching.js";
+
 const CURRENCY_PRICE_RE = /(?:(?:Rs\.?|PKR|₨)\s*([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s*(?:Rs\.?|PKR|₨))/gi;
 const DISCOUNT_RE = /\b(\d{1,3}(?:\.\d+)?)\s*%\s*(?:off|discount)\b/gi;
 
@@ -201,4 +203,134 @@ export function findUnsourcedPriceClaims(text, { allowedAmounts = new Set(), all
     claims.push({ kind: "discount", amount: percent, statedText: match[0], index: match.index });
   }
   return claims.sort((a, b) => a.index - b.index);
+}
+
+// --- Round 2 (Dec 23 2026 live retest): per-item listing enforcement ---
+// PR #28 verified a stated price against the GLOBAL set of sourced
+// amounts. That fails open in a real store: 999/2,000/2,400/2,500 all
+// exist somewhere in a 50-product sample, so wrong prices attached to
+// the wrong posts passed, and the model stripped the source labels the
+// display strings carried. A price in a LISTING must now be right for
+// THAT item and carry its source label in the same block, or it is
+// rewritten to "price not listed". The deterministic fallback listing
+// below is server-templated so prices/labels/links cannot be altered.
+
+const SOURCE_LABEL_RE = /\((?:website price|catalogue price|caption price[^)]*|price you stated)\)/i;
+
+// Raw markdown image syntax for a social permalink renders as literal
+// text in chat ("![Image](https://instagram.com/p/...)"). A post link
+// is a link, never an image embed.
+export function fixSocialMarkdownImageLinks(text) {
+  if (typeof text !== "string") return text;
+  return text.replace(/!\[([^\]]*)\]\((https?:\/\/(?:www\.)?(?:instagram\.com|facebook\.com)\/[^)\s]+)\)/gi,
+    (_m, _alt, url) => `[View post](${url})`);
+}
+export function hasSocialMarkdownImageLink(text) {
+  return typeof text === "string" && fixSocialMarkdownImageLinks(text) !== text;
+}
+
+function snapshotListingItems(snapshot) {
+  const items = [];
+  for (const [platform, list] of [["instagram", snapshot?.recentContent?.instagramPosts?.items], ["facebook", snapshot?.recentContent?.facebookPosts?.items]]) {
+    for (const item of list || []) {
+      items.push({
+        kind: "post", platform, id: item?.id ?? null, permalink: item?.permalink || null,
+        title: item?.linkedProduct?.name || null,
+        identityText: [item?.linkedProduct?.name, item?.caption, item?.captionExcerpt].filter(Boolean).join(" "),
+        captionExcerpt: item?.captionExcerpt || (item?.caption ? String(item.caption).slice(0, 140) : null),
+        priceInfo: item?.priceInfo?.status ? item.priceInfo : contentPriceInfo({ caption: item?.caption, linkedProduct: null }),
+      });
+    }
+  }
+  for (const p of snapshot?.business?.sampleProducts || []) {
+    items.push({
+      kind: "product", platform: null, id: p?.id ?? null, permalink: p?.permalink || null,
+      title: p?.name || null, identityText: p?.name || "", captionExcerpt: null,
+      priceInfo: productPriceInfo(p),
+    });
+  }
+  return items;
+}
+
+// Which snapshot item does a listing block describe? Permalink in the
+// block is exact. Otherwise token overlap against identity text, with
+// a clear winner required — an ambiguous block matches nothing and its
+// price is therefore unverifiable (= violation, never a guess).
+function matchBlockToItem(blockText, items) {
+  const byLink = items.find((i) => i.permalink && blockText.includes(i.permalink));
+  if (byLink) return byLink;
+  const blockTokens = new Set(distinctiveTokens(blockText));
+  const scored = items.map((item) => {
+    const wanted = distinctiveTokens(item.identityText);
+    const matched = wanted.filter((t) => blockTokens.has(t)).length;
+    return { item, matched, wanted: wanted.length };
+  }).filter((s) => s.matched >= 2).sort((a, b) => b.matched - a.matched);
+  if (!scored.length) return null;
+  if (scored[1] && scored[1].matched >= scored[0].matched) return null; // ambiguous
+  return scored[0].item;
+}
+
+// Every explicit price claim in a listing context that is wrong for its
+// item or missing its source label. Listing context = 2+ explicit
+// "Price:" claims, or 2+ numbered blocks containing prices. Returns
+// [{amount, statedText, index, reason, itemTitle}] for nudge/rewrite.
+export function findListingPriceViolations(message, snapshot) {
+  if (typeof message !== "string" || !message) return [];
+  const items = snapshotListingItems(snapshot);
+  if (!items.length) return [];
+  // Segment into numbered blocks when present; else whole message is
+  // split at each explicit Price: claim (block = text since last claim).
+  const blockStarts = [...message.matchAll(/^\s*\d+[.)]\s/gm)].map((m) => m.index);
+  const priceClaims = [...message.matchAll(CURRENCY_PRICE_RE)]
+    .map((m) => ({ amount: parsePriceAmount(m[1] ?? m[2]), statedText: m[0], index: m.index }))
+    .filter((c) => c.amount !== null)
+    .filter((c) => {
+      const after = message.slice(c.index + c.statedText.length, c.index + c.statedText.length + 16);
+      if (/^\s*(off\b|\/(day|month|week)|per\s+(day|month|week|order)\b)/i.test(after)) return false;
+      const before = message.slice(Math.max(0, c.index - 60), c.index);
+      return /\bprice\s*[:\-]?\s*(\*\*)?\s*$/i.test(before) || blockStarts.length >= 2;
+    });
+  const isListing = priceClaims.length >= 2 || (blockStarts.length >= 2 && priceClaims.length >= 1);
+  if (!isListing) return [];
+  const violations = [];
+  for (const claim of priceClaims) {
+    let blockStart = 0;
+    for (const start of blockStarts) if (start <= claim.index) blockStart = start;
+    if (blockStarts.length < 2) {
+      const prev = priceClaims.filter((c) => c.index < claim.index).pop();
+      blockStart = prev ? prev.index + prev.statedText.length : 0;
+    }
+    const nextStart = blockStarts.find((s) => s > claim.index);
+    const blockEnd = nextStart ?? message.length;
+    const block = message.slice(blockStart, blockEnd);
+    const item = matchBlockToItem(block, items);
+    const labelled = SOURCE_LABEL_RE.test(block.slice(Math.max(0, claim.index - blockStart - 10), claim.index - blockStart + claim.statedText.length + 80));
+    if (!item) {
+      violations.push({ ...claim, reason: "unmatched_item", itemTitle: null });
+    } else if (item.priceInfo.status !== "sourced" || item.priceInfo.amount !== claim.amount) {
+      violations.push({ ...claim, reason: "wrong_for_item", itemTitle: item.title, expectedDisplay: item.priceInfo.display });
+    } else if (!labelled) {
+      violations.push({ ...claim, reason: "label_missing", itemTitle: item.title, expectedDisplay: item.priceInfo.display });
+    }
+  }
+  return violations;
+}
+
+// Server-templated post listing: title, caption excerpt, sourced price
+// display verbatim, plain View-post link. The model cannot alter
+// prices, labels, or link format because it does not write this text.
+export function formatSourcedPostListing(snapshot, { limit = 5 } = {}) {
+  const posts = snapshotListingItems(snapshot).filter((i) => i.kind === "post").slice(0, limit);
+  if (!posts.length) return null;
+  const lines = ["Here are your recent posts that can be used as ad creative:"];
+  posts.forEach((post, idx) => {
+    lines.push("");
+    lines.push(`${idx + 1}. **${post.title || post.captionExcerpt || "Post"}**`);
+    if (post.title && post.captionExcerpt) lines.push(`   ${post.captionExcerpt}`);
+    lines.push(`   Price: ${post.priceInfo.display}`);
+    if (post.permalink) lines.push(`   [View post](${post.permalink})`);
+  });
+  lines.push("");
+  lines.push("Tell me which post you'd like to use, and the daily budget — I'll confirm the exact creative before creating anything, paused for your approval.");
+  return lines.join("\n");
 }
