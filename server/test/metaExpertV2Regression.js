@@ -14518,6 +14518,7 @@ async function run() {
     }
     assert.ok(!getRequestedScopes({}).includes("instagram_basic"), "instagram_basic must NOT be requested by default — an invalid scope breaks the whole reconnect");
     assert.ok(getRequestedScopes({ META_INSTAGRAM_SCOPE_ENABLED: "true" }).includes("instagram_basic"));
+    assert.ok(!getRequestedScopes({ META_INSTAGRAM_SCOPE_ENABLED: "true" }).includes("pages_read_user_content"), "pages_read_user_content must NEVER be requested — not in the Meta console use cases, it broke live reconnect Dec 23 2026");
   });
 
   // --- Round 58 (Phase 0 + Phase 1) --------------------------------------

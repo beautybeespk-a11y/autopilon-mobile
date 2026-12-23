@@ -820,7 +820,7 @@ async function gatherRecentContent(accessToken, pageId, instagramIdentity, sampl
   let instagramReason = instagramPosts.reason || null;
   if (instagramPosts.status === "fetch_failed") {
     const permissionRefusal = instagramPosts.errorCode === 10 || instagramPosts.errorCode === 200
-      || /instagram_basic|pages_read_user_content|permission/i.test(instagramPosts.reason || "");
+      || /instagram_basic|permission/i.test(instagramPosts.reason || "");
     instagramReason = permissionRefusal
       ? `Instagram account is linked, but reading its posts isn't available yet — the Instagram permission (instagram_basic) is missing on this Meta connection. Reconnect your Meta account and approve the Instagram permission when Meta asks, then try again. Facebook post boosting still works. (Meta said: ${instagramPosts.reason})`
       : `Instagram account is linked, but reading its posts failed (${instagramPosts.reason}). This looks like a temporary Meta/fetch problem — try again shortly. Facebook post boosting still works.`;

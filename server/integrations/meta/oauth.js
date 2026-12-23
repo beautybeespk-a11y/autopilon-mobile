@@ -36,10 +36,13 @@ export function metaOAuthStatus() {
 // META_INSTAGRAM_SCOPE_ENABLED=true; until then the default (off) keeps
 // reconnect working exactly as before, and Instagram reads fail with a
 // clear "reconnect / not available" reason instead of pretending to work.
-// pages_read_user_content rides along under the same gate: reading
-// user-generated content on the Page/IG media (comment counts etc.) needs
-// it, and it has the same invalid-scope-breaks-everything risk until it is
-// attached in the console, so it must never be requested ungated either.
+// pages_read_user_content is deliberately NOT requested: confirmed live
+// Dec 23 2026, it is not present in this app's Meta console use cases, so
+// requesting it made Facebook reject reconnect with "Invalid Scopes:
+// pages_read_user_content" even though instagram_basic was valid. Code
+// paths that could use it (e.g. comment counts) already degrade to
+// "unavailable" instead of failing; only re-add it after it is attached
+// to a use case in the console AND verified on a real reconnect.
 //
 // business_management: lets meta.list_pages fall back to reading Pages
 // through a Business Portfolio (owned_pages) when /me/accounts comes back
@@ -69,7 +72,7 @@ export function metaOAuthStatus() {
 // "what we ask Meta for" and "what we later check was granted".
 export const BASE_SCOPES = ["ads_read", "ads_management", "pages_show_list", "pages_read_engagement", "business_management", "pages_manage_ads"];
 export const SCOPES = BASE_SCOPES;
-export const INSTAGRAM_SCOPES = ["instagram_basic", "pages_read_user_content"];
+export const INSTAGRAM_SCOPES = ["instagram_basic"];
 
 export function instagramScopeEnabled(env = process.env) {
   return String(env?.META_INSTAGRAM_SCOPE_ENABLED || "").trim().toLowerCase() === "true";
