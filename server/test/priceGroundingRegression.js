@@ -15,7 +15,11 @@ process.env.BYOK_ENCRYPTION_KEY = process.env.BYOK_ENCRYPTION_KEY || "test-byok-
 const {
   sourcedPriceInfo, notListedPriceInfo, captionPriceInfo, contentPriceInfo,
   productPriceInfo, findUnsourcedPriceClaims, snapshotSourcedPriceAmounts,
+  findListingPriceViolations, formatSourcedPostListing,
+  fixSocialMarkdownImageLinks, hasSocialMarkdownImageLink,
 } = await import("../agents/metaExpertV2/priceGrounding.js");
+const { findHighConfidencePriceMatch } = await import("../agents/metaExpertV2/productMatching.js");
+const { matchLinkedProduct } = await import("../agents/metaExpertV2/businessSnapshot.js");
 const { checkUnverifiedPriceClaimPolicy } = await import("../agents/metaExpertV2/policy.js");
 const { formatCreativeCandidatesQuestion, formatCreativeConfirmationQuestion, formatCarouselCreativeLines } =
   await import("../agents/metaExpertV2/creativeResolution.js");
@@ -160,6 +164,85 @@ await check("[product] productPriceInfo re-derives honestly for legacy candidate
   assert.equal(productPriceInfo({ price: "899" }).display, "PKR 899 (website price)");
   assert.equal(productPriceInfo({ price: "" }).display, "price not listed");
   assert.equal(productPriceInfo(null).display, "price not listed");
+});
+
+
+// --- Round 2 (Dec 23 2026 live retest): wrong prices, no labels ---
+const liveSnapshot = {
+  business: { sampleProducts: [
+    { id: "a", name: "Patrick Ta Mini Blush Duo", price: 2500 },
+    { id: "b", name: "Huda Beauty Liquid Matte Mousse", price: 999 },
+    { id: "c", name: "Some Serum", price: 2000 },
+    { id: "d", name: "Some Cream", price: 2400 },
+  ] },
+  recentContent: { facebookPosts: { items: [] }, instagramPosts: { items: [
+    { id: "1", caption: "Anua PDRN Hyaluronic Acid 100 Cream lightweight non-greasy", captionExcerpt: "Anua PDRN Cream", permalink: "https://www.instagram.com/p/Dg0ej9DkcNA/", priceInfo: notListedPriceInfo(), linkedProduct: null },
+    { id: "2", caption: "Celimax Vita-A Retinal Dual Cream firming", captionExcerpt: "Celimax Retinal Dual Cream", permalink: "https://www.instagram.com/p/Dg0eLSAkZA-/", priceInfo: notListedPriceInfo(), linkedProduct: null },
+    { id: "4", caption: "Rhode Glazing Milk lightweight layer soft glowy finish", captionExcerpt: "Rhode Glazing Milk", permalink: "https://www.instagram.com/p/Dg0dc_xkZda/", priceInfo: notListedPriceInfo(), linkedProduct: null },
+    { id: "5", caption: "Huda Beauty Blush Filter Palette soft blendable color", captionExcerpt: "Huda Beauty Blush Filter Palette", permalink: "https://www.instagram.com/reel/Dg0dGE2RDer/", priceInfo: notListedPriceInfo(), linkedProduct: null },
+  ] } },
+};
+const liveListing = [
+  "1. **Anua PDRN Hyaluronic Acid 100 Cream**",
+  "![Image](https://www.instagram.com/p/Dg0ej9DkcNA/)",
+  "*Price:* PKR 2,500",
+  "2. **Celimax Retinal Dual Cream**",
+  "![Image](https://www.instagram.com/p/Dg0eLSAkZA-/)",
+  "*Price:* PKR 2,400",
+  "4. **Rhode Glazing Milk**",
+  "![Image](https://www.instagram.com/p/Dg0dc_xkZda/)",
+  "*Price:* PKR 999",
+  "5. **Huda Beauty Blush Filter Palette**",
+  "![Image](https://www.instagram.com/reel/Dg0dGE2RDer/)",
+  "*Price:* PKR 999",
+].join("\n");
+
+await check("[round2] live retest: prices existing elsewhere in catalogue are still wrong per-item", () => {
+  const v = findListingPriceViolations(liveListing, liveSnapshot);
+  assert.equal(v.length, 4, JSON.stringify(v));
+  assert.ok(v.every((x) => x.reason === "wrong_for_item"));
+  const gate = checkRecommendationPriceMismatchGate({ decision: { type: "final", message: liveListing }, hasV2Tools: true, latestSnapshotResult: liveSnapshot });
+  assert.ok(gate && /not verified for the specific/.test(gate), gate || "gate did not fire");
+});
+
+await check("[round2] label-stripping flagged even when amount is right for the item", () => {
+  const snap = { business: { sampleProducts: [] }, recentContent: { facebookPosts: { items: [] }, instagramPosts: { items: [
+    { id: "1", caption: "Anua PDRN Cream", captionExcerpt: "Anua PDRN Cream", permalink: "https://www.instagram.com/p/x/", priceInfo: sourcedPriceInfo(2499, "website"), linkedProduct: { name: "Anua PDRN Cream" } },
+    { id: "2", caption: "Celimax Cream", captionExcerpt: "Celimax Cream", permalink: "https://www.instagram.com/p/y/", priceInfo: sourcedPriceInfo(1850, "caption"), linkedProduct: null },
+  ] } } };
+  const stripped = "1. **Anua PDRN Cream**\n*Price:* PKR 2,499\n2. **Celimax Cream**\n*Price:* PKR 1,850";
+  const v = findListingPriceViolations(stripped, snap);
+  assert.equal(v.length, 2); assert.ok(v.every((x) => x.reason === "label_missing"));
+  const labelled = "1. **Anua PDRN Cream**\n*Price:* PKR 2,499 (website price)\n2. **Celimax Cream**\n*Price:* PKR 1,850 (caption price — may be outdated, confirm before use)";
+  assert.equal(findListingPriceViolations(labelled, snap).length, 0);
+  assert.equal(checkRecommendationPriceMismatchGate({ decision: { type: "final", message: labelled }, hasV2Tools: true, latestSnapshotResult: snap }), null);
+});
+
+await check("[round2] exact/high-confidence price match only; loose or ambiguous = no price", () => {
+  const catalogue = [
+    { name: "Rhode Glazing Milk Essence", price: 4500 },
+    { name: "Rhode Lip Treatment", price: 999 },
+    { name: "Huda Beauty Blush Filter Palette", price: 5200 },
+    { name: "Huda Beauty Blush Filter Liquid", price: 999 },
+  ];
+  assert.equal(findHighConfidencePriceMatch("Rhode Glazing Milk Essence is here", catalogue)?.price, 4500);
+  assert.equal(findHighConfidencePriceMatch("Rhode glazing glow", catalogue), null);
+  assert.equal(matchLinkedProduct("Rhode glazing glow soft finish", catalogue)?.price ?? null, null);
+  const ambiguous = [
+    { name: "Huda Beauty Blush Filter Palette Pink", price: 5200 },
+    { name: "Huda Beauty Blush Filter Palette Peach", price: 999 },
+  ];
+  assert.equal(findHighConfidencePriceMatch("Huda Beauty Blush Filter Palette", ambiguous), null);
+});
+
+await check("[round2] server-templated listing: sourced display verbatim, View post links, no image markdown", () => {
+  const listing = formatSourcedPostListing(liveSnapshot);
+  assert.match(listing, /Price: price not listed/);
+  assert.match(listing, /\[View post\]\(https:\/\/www\.instagram\.com\/p\/Dg0ej9DkcNA\/\)/);
+  assert.doesNotMatch(listing, /!\[Image\]/);
+  assert.doesNotMatch(listing, /PKR 999|PKR 2,500/);
+  assert.equal(fixSocialMarkdownImageLinks("![Image](https://www.instagram.com/p/x/)"), "[View post](https://www.instagram.com/p/x/)");
+  assert.ok(hasSocialMarkdownImageLink(liveListing));
 });
 
 const failed = results.filter((r) => !r.ok);

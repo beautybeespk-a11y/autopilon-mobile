@@ -19,7 +19,7 @@ import { reviseStrategy as reviseStrategyV2 } from "../agents/metaExpertV2/strat
 import { deriveBudgetFromUserMessageIfMissing } from "../agents/metaExpertV2/strategySchema.js";
 import { matchCreativeCandidateId, messageAffirmsPendingCreative, messageRequestsCreativeOptionsList, messageIsBareCreativeAffirmation } from "../agents/metaExpertV2/creativeResolution.js";
 import { distinctiveTokens } from "../agents/metaExpertV2/productMatching.js";
-import { findUnsourcedPriceClaims, snapshotSourcedPriceAmounts, snapshotSourcedDiscountPercents, parsePriceAmount } from "../agents/metaExpertV2/priceGrounding.js";
+import { findUnsourcedPriceClaims, snapshotSourcedPriceAmounts, snapshotSourcedDiscountPercents, parsePriceAmount, findListingPriceViolations, formatSourcedPostListing, fixSocialMarkdownImageLinks, hasSocialMarkdownImageLink } from "../agents/metaExpertV2/priceGrounding.js";
 import { requireValidToken } from "../integrations/manager.js";
 import { gatherBusinessSnapshot, resolveNamedProductForCreativeAnswer } from "../agents/metaExpertV2/businessSnapshot.js";
 
@@ -863,7 +863,16 @@ export function checkRecommendationPriceMismatchGate({ decision, hasV2Tools, lat
     ? findRecommendationPriceMismatches(decision.message, sampleProducts)
     : [];
   const unsourced = findUnsourcedReplyPriceClaims(decision.message, latestSnapshotResult, mismatches);
-  if (!mismatches.length && !unsourced.length) return null;
+  // Round 2: per-item listing enforcement — a price that exists SOMEWHERE
+  // in the catalogue is not sourced for THIS post, and a sourced price
+  // without its source label in the same block is label-stripping.
+  const listingViolations = findListingPriceViolations(decision.message, latestSnapshotResult);
+  const rawImageLinks = hasSocialMarkdownImageLink(decision.message);
+  if (!mismatches.length && !unsourced.length && !listingViolations.length && !rawImageLinks) return null;
+  if (!mismatches.length && (listingViolations.length || rawImageLinks)) {
+    const named = [...new Set(listingViolations.map((v) => v.statedText))].join(", ");
+    return `Your listing states prices that are not verified for the specific post/product they are attached to${named ? ` (${named})` : ""}, or without their source label. A price from another catalogue item is not this item's price. Quote ONLY each item's own priceInfo.display verbatim, including its label — "(website price)", "(caption price — may be outdated, confirm before use)", or "price not listed" — and link posts as [View post](url), never markdown image syntax. Rewrite the listing with each item's own sourced price state.`;
+  }
   if (!mismatches.length) {
     const named = [...new Set(unsourced.map((c) => c.statedText))].join(", ");
     return `Your reply states a price/discount no source in this turn's snapshot backs (${named}). Never invent a price or offer claim — a uniform price across different posts/products is invention, not data. Quote ONLY each item's priceInfo.display from meta_expert_v2.get_business_snapshot (website price, or caption price labelled as possibly outdated). When priceInfo says "price not listed", write exactly that and ask the user for the price. Rewrite the reply with sourced prices only.`;
@@ -881,12 +890,21 @@ export function checkRecommendationPriceMismatchGate({ decision, hasV2Tools, lat
 // recommendation — with the live prices — instead of a refusal.
 function formatVerifiedPricesReply(decision, latestSnapshotResult) {
   if (typeof decision?.message !== "string") return null;
+  // Round 2: a listing that still violates per-item grounding is replaced
+  // wholesale with the server-templated listing — prices, labels and
+  // links exactly as sourced, nothing model-written left to go wrong.
+  if (findListingPriceViolations(decision.message, latestSnapshotResult).length) {
+    const templated = formatSourcedPostListing(latestSnapshotResult);
+    if (templated) return templated;
+  }
   const sampleProducts = latestSnapshotResult?.business?.sampleProducts;
   const mismatches = Array.isArray(sampleProducts) && sampleProducts.length
     ? findRecommendationPriceMismatches(decision.message, sampleProducts)
     : [];
   const unsourced = findUnsourcedReplyPriceClaims(decision.message, latestSnapshotResult, mismatches);
-  if (!mismatches.length && !unsourced.length) return null;
+  if (!mismatches.length && !unsourced.length) {
+    return hasSocialMarkdownImageLink(decision.message) ? fixSocialMarkdownImageLinks(decision.message) : null;
+  }
   const rewrites = [
     ...mismatches.map((m) => ({ index: m.index, statedText: m.statedText, correctedText: m.correctedText })),
     // Unsourced price -> the honest state, in place; unsourced discount
@@ -897,7 +915,7 @@ function formatVerifiedPricesReply(decision, latestSnapshotResult) {
   for (const m of rewrites.sort((a, b) => b.index - a.index)) {
     corrected = corrected.slice(0, m.index) + m.correctedText + corrected.slice(m.index + m.statedText.length);
   }
-  return corrected;
+  return fixSocialMarkdownImageLinks(corrected);
 }
 const MAX_RECOMMENDATION_PRICE_NUDGES = 1;
 

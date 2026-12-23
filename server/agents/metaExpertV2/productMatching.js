@@ -226,3 +226,37 @@ export function expandHashtagCompounds(text, tokenSet) {
     return parts ? parts.join(" ") : whole;
   });
 }
+
+// --- Price attachment: exact/high-confidence ONLY (Dec 23 2026 round 2) ---
+// Creative identity may use the all-but-one token rule above, but a PRICE
+// is a stronger claim: attaching product A's website price to a post about
+// product B is a false price even though the amount exists somewhere in
+// the catalogue. Live retest: IG listing showed 2,500/2,400/2,000/999/999
+// with no labels — amounts plausibly lifted from other catalogue items /
+// loose matches (999 is a common price point in this store). So a price
+// may attach to a post only when the match is unambiguous:
+//   * the product passes the token rule, brand/first token included;
+//   * matched ratio >= 0.75 (short names must match in full, as before);
+//   * no OTHER passing product with a different price scores as well
+//     (tie = ambiguous variants/shades -> no price, never a coin flip).
+// Anything less returns null and the post honestly shows
+// "price not listed" (or its own caption price).
+export function findHighConfidencePriceMatch(text, sampleProducts) {
+  if (typeof text !== "string" || !text.trim() || !Array.isArray(sampleProducts)) return null;
+  const passing = scoreProductsAgainstText(text, sampleProducts)
+    .filter(({ product }) => {
+      const price = Number(product?.price);
+      return Number.isFinite(price) && price > 0;
+    });
+  if (!passing.length) return null;
+  const top = passing[0];
+  const { wantedTokens, matchedTokens, matchedCount, wantedCount } = top.score;
+  if (!wantedTokens.length || wantedTokens[0].length < 3) return null;
+  if (!matchedTokens.includes(wantedTokens[0])) return null; // brand token required
+  if (matchedCount / wantedCount < 0.75) return null;
+  const topPrice = Number(top.product.price);
+  const rival = passing.slice(1).find(({ product, score }) =>
+    Number(product.price) !== topPrice && score.matchedCount >= matchedCount);
+  if (rival) return null; // ambiguous: another product fits as well, different price
+  return top.product;
+}
