@@ -56,7 +56,13 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (context, state, child) => AppShell(child: child),
         routes: [
           GoRoute(path: '/', builder: (context, state) => const DashboardScreen()),
-          GoRoute(path: '/chat', builder: (context, state) => const ChatScreen()),
+          GoRoute(
+            path: '/chat',
+            builder: (context, state) => ChatScreen(
+              initialAgentId: state.uri.queryParameters['agentId'],
+              initialPrompt: state.uri.queryParameters['prompt'],
+            ),
+          ),
           GoRoute(
             path: '/agents',
             builder: (context, state) => const AgentsScreen(),

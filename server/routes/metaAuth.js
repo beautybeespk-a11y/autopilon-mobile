@@ -7,6 +7,7 @@ import * as meta from "../integrations/meta/api.js";
 import { isPlausibleAdAccountId } from "../tools/shared/metaAdAccountId.js";
 import { isPlausibleMetaId } from "../tools/shared/metaPageId.js";
 import { isPlausiblePixelId } from "../tools/shared/metaPixelId.js";
+import { normalizeCheckinPushSettings } from "../orchestrator/checkinPush.js";
 
 const router = Router();
 
@@ -283,6 +284,27 @@ router.post("/target-cost-per-order", requireAuth, (req, res) => {
   if (!updated) return res.status(400).json({ error: "Meta Ads is not connected." });
   logActivity(db, req.session.userId, "integration_updated", `Set target cost per order for Meta Ads scale/pause rules: ${num}`);
   res.json({ targetCostPerOrder: num });
+});
+
+// Daily check-in push settings — per user, stored with the other Meta
+// defaults. Default: on, 09:00 Asia/Karachi. POST { enabled, hour,
+// timezone } (any subset) to change or opt out.
+router.get("/checkin-push", requireAuth, (req, res) => {
+  const conn = getConnection(req.session.userId, "meta_ads");
+  const raw = JSON.parse(conn?.meta || "{}").defaults?.checkinPush;
+  res.json({ checkinPush: normalizeCheckinPushSettings(raw) });
+});
+
+router.post("/checkin-push", requireAuth, (req, res) => {
+  const conn = getConnection(req.session.userId, "meta_ads");
+  if (!conn) return res.status(400).json({ error: "Meta Ads is not connected." });
+  const currentDefaults = JSON.parse(conn?.meta || "{}").defaults || {};
+  const merged = { ...normalizeCheckinPushSettings(currentDefaults.checkinPush), ...(req.body || {}) };
+  const checkinPush = normalizeCheckinPushSettings(merged);
+  const updated = updateConnectionMeta(req.session.userId, "meta_ads", { defaults: { ...currentDefaults, checkinPush } });
+  if (!updated) return res.status(400).json({ error: "Meta Ads is not connected." });
+  logActivity(db, req.session.userId, "integration_updated", `Daily check-in push: ${checkinPush.enabled ? `on at ${checkinPush.hour}:00 ${checkinPush.timezone}` : "off"}`);
+  res.json({ checkinPush });
 });
 
 export default router;
