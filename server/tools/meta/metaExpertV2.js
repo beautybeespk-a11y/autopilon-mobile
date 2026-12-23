@@ -22,6 +22,7 @@ import { gatherDailyCheckin } from "../../agents/metaExpertV2/dailyCheckin.js";
 import { getActiveStrategyForConversation, getMostRecentStrategyForConversation, preserveStrategyAfterRejection } from "../../agents/metaExpertV2/strategyStore.js";
 import { INTERNAL_STRATEGY_SCHEMA } from "../../agents/metaExpertV2/strategySchema.js";
 import { assertV2RuntimeEnabled } from "../../agents/metaExpertV2/runtimeGate.js";
+import { getTargetCostPerOrder, setTargetCostPerOrder, userMessageStatesTarget, proposeScalePause, applyScalePause } from "../../agents/metaExpertV2/scalePauseRules.js";
 
 function token(context) {
   return requireValidToken(context.userId, "meta_ads");
@@ -406,4 +407,79 @@ registerTool({
       scopeLabel: checkin.scopeLabel,
     };
   },
+});
+
+// Phase 3 (scale/pause rules) — judged against the USER'S OWN target
+// cost per order, stored per user/business, never a platform default.
+registerTool({
+  name: "meta_expert_v2.get_target_cost_per_order",
+  description:
+    "Returns the user's saved target cost per order for scale/pause rules, or null if they have not set one yet. Call this before proposing scale/pause changes. If it is null, ask the user ONE plain question — what is your target cost per order? (every business has its own number; e.g. 500 profit per order suggests a target around 300) — then save their stated number with meta_expert_v2.set_target_cost_per_order. Never invent or assume a target.",
+  category: "meta_expert_v2",
+  parameters: { type: "object", properties: {}, required: [] },
+  requiredPermissions: ["meta.read"],
+  requiresConfirmation: false,
+  async execute(parameters, context) {
+    assertV2RuntimeEnabled(context.userId);
+    return { targetCostPerOrder: getTargetCostPerOrder(context.userId) };
+  },
+});
+
+registerTool({
+  name: "meta_expert_v2.set_target_cost_per_order",
+  description:
+    "Saves the user's target cost per order for scale/pause rules. ONLY call this with a number the user actually stated in their own message this turn — the backend verifies the number appears in their words and refuses anything you invented or inferred. Use it when they answer the target question or explicitly ask to change their target. Pass targetCostPerOrder as a plain number in the ad account's currency.",
+  category: "meta_expert_v2",
+  parameters: {
+    type: "object",
+    properties: { targetCostPerOrder: { type: "number", description: "The exact number the user stated, e.g. 300." } },
+    required: ["targetCostPerOrder"],
+  },
+  requiredPermissions: ["meta.read"],
+  requiresConfirmation: false,
+  async execute(parameters, context) {
+    assertV2RuntimeEnabled(context.userId);
+    const target = Number(parameters.targetCostPerOrder);
+    if (!Number.isFinite(target) || target <= 0) return { valid: false, issue: "Target cost per order must be a real, positive number." };
+    if (!userMessageStatesTarget(context.userMessage, target)) {
+      return { valid: false, issue: "That target number does not appear in the user's own message — ask them for their target cost per order and save only the number they state." };
+    }
+    if (!setTargetCostPerOrder(context.userId, target)) return { valid: false, issue: "Meta Ads is not connected, so there is nowhere to save the target yet." };
+    return { valid: true, targetCostPerOrder: target };
+  },
+});
+
+registerTool({
+  name: "meta_expert_v2.propose_scale_pause",
+  description:
+    "Runs the scale/pause rules over the last 7 days against the user's OWN saved target cost per order and stores a proposal: scale winners (cost per order at/below 0.8x target, 5+ orders) by +20% daily budget, pause losers (spend at least 3x target with 0 orders, or cost per order above 1.5x target). This changes NOTHING in Meta — present the returned recommendationText and wait for explicit approval before meta_expert_v2.apply_scale_pause. If no target is saved, it returns the one question to ask the user instead. Call it when the user asks to scale winners, pause losers, run the scale/pause check, or replies \"propose these\" to a daily check-in. Never invent a target, a budget, or a verdict yourself.",
+  category: "meta_expert_v2",
+  parameters: { type: "object", properties: {}, required: [] },
+  requiredPermissions: ["meta.read"],
+  requiresConfirmation: false,
+  async execute(parameters, context) {
+    assertV2RuntimeEnabled(context.userId);
+    const result = await proposeScalePause({ userId: context.userId, conversationId: context.conversationId, accessToken: token(context) });
+    return { valid: result.ok, needsTarget: Boolean(result.needsTarget), strategyId: result.strategyId || null, actionable: result.actionable ?? null, recommendationText: result.recommendationText };
+  },
+});
+
+registerTool({
+  name: "meta_expert_v2.apply_scale_pause",
+  description:
+    "Applies a previously proposed, user-APPROVED scale/pause batch to the real Meta ad sets (budget +20% on winners, pause losers), re-verifying every ad set live first and refusing the whole batch on any drift. Only call this after the user has EXPLICITLY approved THIS proposal in their own words this turn ('approve', 'yes, apply it') — the backend enforces this and blocks the call otherwise. strategyId is optional — omit it to use the current active scale/pause proposal for this conversation.",
+  category: "meta_expert_v2",
+  parameters: { type: "object", properties: { strategyId: { type: "string", description: "Optional — omit to use the current active scale/pause proposal." } }, required: [] },
+  requiredPermissions: ["meta.write"],
+  requiresConfirmation: true,
+  async execute(parameters, context) {
+    assertV2RuntimeEnabled(context.userId);
+    return applyScalePause({ userId: context.userId, conversationId: context.conversationId, accessToken: token(context), strategyId: parameters.strategyId, userMessage: context.userMessage });
+  },
+});
+
+registerOnRejectedHandler("meta_expert_v2.apply_scale_pause", async (parameters, { userId, conversationId }) => {
+  const active = parameters.strategyId ? null : getActiveStrategyForConversation(userId, conversationId);
+  const strategyId = parameters.strategyId || active?.id;
+  if (strategyId) preserveStrategyAfterRejection(strategyId);
 });

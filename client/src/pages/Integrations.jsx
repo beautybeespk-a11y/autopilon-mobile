@@ -209,6 +209,58 @@ function MetaPageSelector() {
   );
 }
 
+// Phase 3 (scale/pause rules) — the user's own target cost per order.
+// Every business has its own number; the agent judges winners/losers
+// against this, asks once in chat if it is empty, and never assumes one.
+function MetaTargetCostPerOrder() {
+  const [value, setValue] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    api.get("/integrations/meta/target-cost-per-order")
+      .then((data) => { setValue(data.targetCostPerOrder ?? ""); setLoaded(true); })
+      .catch((err) => { setError(err.message); setLoaded(true); });
+  }, []);
+
+  const save = async () => {
+    setSaving(true); setError(""); setSaved(false);
+    try {
+      const data = await api.post("/integrations/meta/target-cost-per-order", { targetCostPerOrder: value === "" ? null : Number(value) });
+      setValue(data.targetCostPerOrder ?? "");
+      setSaved(true);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!loaded) return null;
+
+  return (
+    <div className="mt-3 rounded-xl border border-line bg-elevated p-3">
+      <span className="mb-1.5 block text-xs font-medium text-muted">Target cost per order (scale/pause rules)</span>
+      <div className="flex gap-2">
+        <input
+          type="number" min="0" step="any" value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder="e.g. 300"
+          className="w-full rounded-lg border border-line bg-surface px-2.5 py-2 text-sm"
+        />
+        <button onClick={save} disabled={saving} className="rounded-lg border border-line bg-surface px-3 py-2 text-sm font-medium">
+          {saving ? "Saving…" : "Save"}
+        </button>
+      </div>
+      <p className="mt-1.5 text-xs text-muted">Your own number, in your ad account currency. Winners at/below 80% of it get a +20% budget proposal; losers above 150% get a pause proposal. Nothing applies without your approval.</p>
+      {saved && <p className="mt-1.5 text-xs text-green-600">Saved.</p>}
+      {error && <p className="mt-1.5 text-xs text-red-500">{error}</p>}
+    </div>
+  );
+}
+
 export default function Integrations() {
   const [items, setItems] = useState([]);
   const [notice, setNotice] = useState(null);
@@ -304,6 +356,7 @@ export default function Integrations() {
 
               {connected && it.provider === "meta_ads" && <MetaAdAccountSelector />}
               {connected && it.provider === "meta_ads" && <MetaPageSelector />}
+              {connected && it.provider === "meta_ads" && <MetaTargetCostPerOrder />}
             </Card>
           );
         })}
