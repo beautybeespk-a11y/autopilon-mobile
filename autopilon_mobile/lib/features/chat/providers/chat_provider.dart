@@ -107,6 +107,15 @@ class ChatController extends StateNotifier<ChatState> {
 
   void setAgentId(String? id) => state = state.copyWith(agentId: id ?? '');
 
+  /// Deep link from a push notification (e.g. the daily check-in):
+  /// select the agent, start a fresh conversation, and send the prompt
+  /// so the user lands on the answer, not an empty chat.
+  Future<void> openPrompt({String? agentId, required String prompt}) async {
+    if (agentId != null && agentId.isNotEmpty) setAgentId(agentId);
+    newConversation();
+    await send(prompt);
+  }
+
   void newConversation() {
     state = state.copyWith(clearActiveConversation: true, messages: [], clearAttachment: true, clearAttachError: true);
   }

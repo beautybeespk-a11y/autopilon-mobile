@@ -13,11 +13,38 @@ const _suggested = [
   'Brainstorm names for an AI agent',
 ];
 
-class ChatScreen extends ConsumerWidget {
-  const ChatScreen({super.key});
+class ChatScreen extends ConsumerStatefulWidget {
+  const ChatScreen({super.key, this.initialAgentId, this.initialPrompt});
+
+  /// Deep-link params from a push notification tap (daily check-in).
+  final String? initialAgentId;
+  final String? initialPrompt;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends ConsumerState<ChatScreen> {
+  @override
+  void initState() {
+    super.initState();
+    final prompt = widget.initialPrompt;
+    if (prompt != null && prompt.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        ref.read(chatControllerProvider.notifier).openPrompt(
+              agentId: widget.initialAgentId,
+              prompt: prompt,
+            );
+      });
+    } else if (widget.initialAgentId != null && widget.initialAgentId!.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        ref.read(chatControllerProvider.notifier).setAgentId(widget.initialAgentId);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final state = ref.watch(chatControllerProvider);
     final controller = ref.read(chatControllerProvider.notifier);
 

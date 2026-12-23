@@ -76,6 +76,7 @@ import publicApiV1 from "./publicApi/router.js";
 import { ensurePublicApiFlags } from "./publicApi/featureGate.js";
 import { sweepExpiredIdempotencyKeys } from "./publicApi/idempotency.js";
 import { initializeSchedulesOnBoot } from "./automation/scheduler.js";
+import { initializeCheckinPushScheduler } from "./orchestrator/checkinPush.js";
 import { runScheduledAutomation } from "./automation/runner.js";
 import { initializeQueueProcessor } from "./automation/eventQueue.js";
 import "./jobs/handlers.js"; // side-effect: registers built-in job handlers
@@ -320,6 +321,7 @@ app.use((err, req, res, next) => {
 app.listen(PORT, () => {
   console.log(`AI Agent Platform API running on http://localhost:${PORT}`);
   initializeSchedulesOnBoot(runScheduledAutomation);
+  initializeCheckinPushScheduler(); // daily Meta Ads check-in push, 9am user timezone
   initializeQueueProcessor();
   // [OPTIONAL, default true] Set RUN_INLINE_JOB_PROCESSOR=false once one or
   // more standalone `node worker.js` processes are handling jobs (Phase 18
