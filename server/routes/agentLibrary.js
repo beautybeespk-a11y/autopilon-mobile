@@ -36,7 +36,11 @@ router.post("/agents/:agentId/template-sync/keep", (req, res) => {
 router.post("/:templateId/install", (req, res) => {
   try {
     const agent = installTemplate(req.session.userId, req.params.templateId, req.body?.name, req.session.currentOrgId);
-    logActivity(db, req.session.userId, "agent_created", `Installed "${agent.name}" from the Agent Library`);
+    // alreadyInstalled = the user already had this template; the existing
+    // agent is returned instead of a duplicate being created.
+    if (!agent.alreadyInstalled) {
+      logActivity(db, req.session.userId, "agent_created", `Installed "${agent.name}" from the Agent Library`);
+    }
     res.json(agent);
   } catch (err) {
     res.status(400).json({ error: err.message });

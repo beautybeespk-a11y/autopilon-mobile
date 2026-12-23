@@ -65,8 +65,16 @@ function eligibleUsers() {
 }
 
 function metaAgentIdFor(userId) {
+  // Never deep-link the morning push into an archived agent. Real
+  // template ids are 'meta-ads-manager-v2'/'meta-ads-manager'
+  // (agentLibrary.js); the legacy skill-style ids stay listed so older
+  // rows keep matching. V2 wins over V1, oldest copy first.
   const row = db.prepare(
-    "SELECT id FROM agents WHERE userId = ? AND templateId IN ('meta_expert_v2', 'meta_expert') ORDER BY CASE templateId WHEN 'meta_expert_v2' THEN 0 ELSE 1 END, createdAt ASC LIMIT 1"
+    `SELECT id FROM agents
+     WHERE userId = ? AND archivedAt IS NULL
+       AND templateId IN ('meta-ads-manager-v2', 'meta_expert_v2', 'meta-ads-manager', 'meta_expert')
+     ORDER BY CASE WHEN templateId IN ('meta-ads-manager-v2', 'meta_expert_v2') THEN 0 ELSE 1 END, createdAt ASC
+     LIMIT 1`
   ).get(userId);
   return row?.id || null;
 }

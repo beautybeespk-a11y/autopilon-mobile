@@ -145,7 +145,7 @@ export async function listAdAccounts(accessToken) {
 }
 
 export async function listCampaigns(accessToken, adAccountId) {
-  return metaFetchAllPages(`/${normalizeAdAccountId(adAccountId)}/campaigns?fields=id,name,status,objective,daily_budget,lifetime_budget&limit=100`, accessToken);
+  return metaFetchAllPages(`/${normalizeAdAccountId(adAccountId)}/campaigns?fields=id,name,status,objective,daily_budget,lifetime_budget,created_time&limit=100`, accessToken);
 }
 
 // isAdsetBudgetSharingEnabled: optional, new (round 31 live bug) — a
@@ -464,28 +464,126 @@ export async function listPagePosts(accessToken, pageId, limit = DEFAULT_RECENT_
 // Portfolio (Business Settings > Instagram accounts) doesn't show up here
 // at all — confirmed live for the same real account whose Pages hit this
 // exact issue. Falls back to checking the account's Business Portfolios
-// directly. Not strictly page-specific (a Business Portfolio's Instagram
-// accounts aren't necessarily tied to one particular Page in this API
-// response) — correct for the common one-portfolio-one-IG-account case;
-// someone with several portfolios each holding their own Instagram account
-// could get an ambiguous match here.
-export async function getInstagramAccountId(accessToken, pageId) {
-  const data = await metaFetch(`/${pageId}?fields=instagram_business_account`, { accessToken });
-  if (data.instagram_business_account?.id) return data.instagram_business_account.id;
+// directly.
+//
+// resolveInstagramIdentity is the one resolver every caller should use.
+// It NEVER silently first-matches: the Page-linked account wins when it
+// exists (that is the identity Meta itself pairs with this Page); a
+// single Business-Portfolio account is unambiguous; a saved/explicit
+// preferredInstagramId that is genuinely among the candidates resolves
+// ambiguity; anything else with 2+ candidates is reported "ambiguous"
+// with the real candidate list for the user to choose from. Failure
+// modes are distinguished, because the fix differs for each:
+//   - "missing_scope": Meta refused on permission grounds (error 10/200
+//     or an instagram_basic/permission message) — reconnect and approve
+//     the Instagram permission (once the operator has enabled the gated
+//     scope; see oauth.js).
+//   - "none_available": the lookup worked, there is simply no Instagram
+//     Business Account linked to this Page or its portfolios — link one
+//     in Meta Business Settings / the Instagram app.
+//   - "fetch_failed": the lookup itself failed for another reason —
+//     retry; the raw Meta message is carried in `reason`.
+// Returns { status, accountId, username, viaPageId, source, candidates,
+// reason, errorCode } — username is Meta's real value or null, never
+// invented.
+export function isMetaPermissionError(err) {
+  if (!err) return false;
+  if (err.code === 10 || err.code === 200) return true;
+  return /instagram_basic|pages_read_user_content|permission|not authorized|requires.*scope/i.test(err.message || "");
+}
 
-  // Round 50 — both calls now follow pagination (same bug, same fix as
-  // listPages/getPageAccessToken's identical Business Portfolio lookups):
-  // a business past whatever Meta's undocumented default page size was,
-  // or an instagram_accounts list deep enough to span pages, could
-  // previously be silently missed. Still picks the FIRST match across the
-  // first business that has any — that pre-existing "could get an
-  // ambiguous match" tradeoff (see this function's own header comment)
-  // is unchanged; this fix only ensures the businesses/accounts actually
-  // considered are the complete real list, not a truncated one.
-  const businesses = await metaFetchAllPages("/me/businesses?fields=id,name&limit=100", accessToken).catch(() => []);
-  for (const business of businesses) {
-    const igAccounts = await metaFetchAllPages(`/${business.id}/instagram_accounts?fields=id,username&limit=100`, accessToken).catch(() => []);
-    if (igAccounts.length) return igAccounts[0].id;
+function instagramIdentityReason(status, err) {
+  if (status === "missing_scope") {
+    return "Instagram permission is missing on this Meta connection. Reconnect your Meta account and approve the Instagram permission (instagram_basic) when Meta asks, then try again. Facebook ads still work without it.";
+  }
+  if (status === "none_available") {
+    return "No Instagram Business Account is linked to this Facebook Page. Link your Instagram account to the Page in Meta Business Settings (or in the Instagram app: Settings → Accounts Centre), then try again.";
+  }
+  if (status === "ambiguous") {
+    return "More than one Instagram account is available and none is linked directly to this Facebook Page, so Autopilon will not guess which one to use. Link the right Instagram account to the Page in Meta Business Settings, or choose it explicitly.";
+  }
+  return `Instagram lookup failed (${err?.message || "unknown error"}). This looks like a temporary Meta/fetch problem, not a missing link — try again shortly.`;
+}
+
+export async function resolveInstagramIdentity(accessToken, pageId, { preferredInstagramId = null } = {}) {
+  const base = { accountId: null, username: null, viaPageId: pageId || null, source: null, candidates: [], errorCode: null };
+  if (!pageId) {
+    return { ...base, status: "none_available", reason: "No Facebook Page is resolved yet, so no Instagram identity can be derived from it. Choose/connect a Facebook Page first." };
+  }
+
+  let pageError = null;
+  try {
+    const data = await metaFetch(`/${pageId}?fields=instagram_business_account{id,username}`, { accessToken });
+    const linked = data.instagram_business_account;
+    if (linked?.id) {
+      let username = linked.username || null;
+      if (!username) {
+        // Best-effort username read; identity itself is already proven by
+        // the Page link, so a failure here (e.g. missing instagram_basic)
+        // must not downgrade a resolved identity to unresolved.
+        const detail = await metaFetch(`/${linked.id}?fields=id,username`, { accessToken }).catch(() => null);
+        username = detail?.username || null;
+      }
+      return { ...base, status: "exists", accountId: linked.id, username, source: "page", candidates: [{ id: linked.id, username }], reason: null };
+    }
+  } catch (err) {
+    pageError = err;
+  }
+
+  // Business Portfolio fallback — collect ALL candidates across every
+  // portfolio (pagination-following, round 50), deduped by id, instead of
+  // returning the first match of the first portfolio that has any.
+  let portfolioError = null;
+  const candidatesById = new Map();
+  try {
+    const businesses = await metaFetchAllPages("/me/businesses?fields=id,name&limit=100", accessToken);
+    for (const business of businesses) {
+      try {
+        const igAccounts = await metaFetchAllPages(`/${business.id}/instagram_accounts?fields=id,username&limit=100`, accessToken);
+        for (const account of igAccounts) {
+          if (account?.id && !candidatesById.has(account.id)) {
+            candidatesById.set(account.id, { id: account.id, username: account.username || null });
+          }
+        }
+      } catch (err) {
+        portfolioError = portfolioError || err;
+      }
+    }
+  } catch (err) {
+    portfolioError = err;
+  }
+  const candidates = [...candidatesById.values()];
+
+  const preferred = preferredInstagramId ? candidates.find((c) => c.id === preferredInstagramId) : null;
+  if (preferred) {
+    return { ...base, status: "exists", accountId: preferred.id, username: preferred.username, source: "business_portfolio", candidates, reason: null };
+  }
+  if (candidates.length === 1) {
+    return { ...base, status: "exists", accountId: candidates[0].id, username: candidates[0].username, source: "business_portfolio", candidates, reason: null };
+  }
+  if (candidates.length > 1) {
+    return { ...base, status: "ambiguous", candidates, reason: instagramIdentityReason("ambiguous") };
+  }
+
+  const err = pageError || portfolioError;
+  if (err) {
+    const status = isMetaPermissionError(err) ? "missing_scope" : "fetch_failed";
+    return { ...base, status, candidates, errorCode: err.code ?? null, reason: instagramIdentityReason(status, err) };
+  }
+  return { ...base, status: "none_available", candidates, reason: instagramIdentityReason("none_available") };
+}
+
+// Back-compat wrapper for existing callers that only want the id.
+// Ambiguous / not-linked return null (never a guessed first match);
+// permission and fetch failures throw with the plain-language reason, as
+// the old implementation threw Meta's raw error on the Page lookup.
+export async function getInstagramAccountId(accessToken, pageId) {
+  const identity = await resolveInstagramIdentity(accessToken, pageId);
+  if (identity.status === "exists") return identity.accountId;
+  if (identity.status === "missing_scope" || identity.status === "fetch_failed") {
+    const err = new Error(identity.reason);
+    err.code = identity.errorCode ?? (identity.status === "missing_scope" ? 200 : "META_INSTAGRAM_FETCH_FAILED");
+    throw err;
   }
   return null;
 }

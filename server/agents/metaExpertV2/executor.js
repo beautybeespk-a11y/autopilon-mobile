@@ -24,6 +24,7 @@ import { matchLinkedProduct } from "./businessSnapshot.js";
 import { getStoredStrategy, getActiveStrategyForConversation, getExecutedAncestorStrategy, EXECUTABLE_STATUSES, recordStrategyApproval, hasValidApproval, findStaleApprovalFingerprint, setStrategyStatus, markStrategyExecuted, markStrategyFailed, preserveStrategyAfterRejection } from "./strategyStore.js";
 import { campaignNameForStrategy } from "./strategyBuilder.js";
 import { checkAccountHealthCached } from "./accountHealth.js";
+import { buildPlacementTargeting } from "./placements.js";
 import { assertV2RuntimeEnabled } from "./runtimeGate.js";
 import { logger } from "../../config/logger.js";
 
@@ -98,6 +99,11 @@ function buildOptimizationFields(strategy, resolvedPixelId) {
 //     can repair it (account/Page gone, currency changed, structurally
 //     wrong execution tool/action). Mark 'failed' — the honest terminal
 //     state, and the user needs a fresh build.
+//   - "permission": Meta refused on permission grounds (error 10/200 —
+//     e.g. instagram_basic not granted, a declined/revoked scope). The
+//     strategy itself is fine; keep 'proposed' and tell the user plainly
+//     to reconnect and approve all permissions, then retry the SAME
+//     approved strategy. Never a raw "(#200) Permission Error".
 //   - "unknown": anything unclassified. Keep 'proposed' (do NOT burn it)
 //     but log loudly: burning an unknown error hides the real cause behind
 //     a rebuild, while keeping it proposed risks a retry loop — bounded by
@@ -125,8 +131,19 @@ export function classifyExecutionFailure(err) {
   // Thrown by this file's own pre-dispatch / re-verification checks with a
   // META_V2_* code, or by fetch itself — never a Meta field rejection.
   if (typeof err.code === "string" && String(err.code).startsWith("META_V2_")) {
-    if (err.code === "META_V2_WRONG_EXECUTION_TOOL" || err.code === "META_V2_ACTION_NOT_SUPPORTED") return { outcome: "terminal", reason: err.message };
+    // Placement/identity refusals are fixable by revising the strategy
+    // (valid placements, or linking/reconnecting Instagram) — revisable,
+    // never terminal, and never silently Advantage+.
+    if (err.code === "META_V2_INVALID_PLACEMENTS" || err.code === "META_V2_INSTAGRAM_IDENTITY_REQUIRED" || err.code === "META_V2_INSTAGRAM_SCOPE_MISSING") {
+      return { outcome: "revisable", reason: err.message };
+    }
     return { outcome: "terminal", reason: err.message };
+  }
+  if (err.code === 10 || err.code === 200) {
+    return {
+      outcome: "permission",
+      reason: `Meta refused this on permission grounds (error ${err.code}${err.subcode ? `/${err.subcode}` : ""}: ${err.message}). Your Meta connection is missing a permission this needs — reconnect your Meta account and approve all permissions (including the Instagram permission, if asked), then retry this same approved strategy. Nothing about the strategy itself needs to change.`,
+    };
   }
   if (err instanceof TypeError || err.code === "ECONNRESET" || err.code === "ETIMEDOUT" || err.code === "ENOTFOUND" || /fetch failed|network|timed out|socket hang up/i.test(err.message || "")) {
     return { outcome: "retryable", reason: `${err.message} (transient — nothing about the strategy itself failed; retry the same approved strategy.)` };
@@ -224,11 +241,28 @@ function validateCampaignFieldCombination(strategy, resolvedAssets, targeting) {
 // reuses this exact targeting construction (same advantage_audience: 0
 // discipline, never left to Meta's own expansion default) rather than
 // re-deriving it independently.
-export function buildV2Targeting(strategy) {
+export function buildV2Targeting(strategy, { instagramId = null } = {}) {
   return {
     ...buildTargeting({ countries: strategy.countries, ageMin: strategy.age_min, ageMax: strategy.age_max, gender: strategy.gender === "ALL" ? undefined : strategy.gender?.toLowerCase() }),
+    // Manual placements, typed (placements.js): publisher_platforms +
+    // facebook_positions/instagram_positions exactly as approved.
+    // Advantage+ omits them (Meta automatic). MANUAL without placements,
+    // unknown values, and Instagram-only without a resolved Instagram
+    // identity throw BEFORE any Meta call — never a silent Advantage+.
+    ...buildPlacementTargeting(strategy, { instagramId }),
     targeting_automation: { advantage_audience: 0 },
   };
+}
+
+// The Instagram identity for a creative/targeting: the one resolved and
+// stored at build time when present; otherwise (a strategy stored before
+// identity resolution ran for every Page) resolved live from the Page —
+// Page-linked preferred, ambiguity yields null rather than a guess.
+async function resolveInstagramIdForExecution(accessToken, resolvedAssets) {
+  if (resolvedAssets?.instagramId) return resolvedAssets.instagramId;
+  if (!resolvedAssets?.pageId) return null;
+  const identity = await meta.resolveInstagramIdentity(accessToken, resolvedAssets.pageId).catch(() => null);
+  return identity?.status === "exists" ? identity.accountId : null;
 }
 
 // Creative attach (Phase 1 follow-up) — a campaign-mode strategy's real
@@ -247,7 +281,7 @@ export function buildV2Targeting(strategy) {
 // just honestly reported as not having a creative attached, never
 // silently skipped without saying so.
 const CREATIVE_UNSUPPORTED_SOURCES = new Set(["GENERATED_IMAGE", "GENERATED_VIDEO", "USER_ATTACHED_MEDIA"]);
-async function attachCampaignCreative(stored, accessToken, adAccountId, adSetId, campaignId, pageId) {
+async function attachCampaignCreative(stored, accessToken, adAccountId, adSetId, campaignId, pageId, instagramId = null) {
   const { strategy, resolvedAssets } = stored;
   const creative = resolvedAssets.creative;
   if (!creative) {
@@ -334,8 +368,12 @@ async function attachCampaignCreative(stored, accessToken, adAccountId, adSetId,
   if (creative.source === "EXISTING_PAGE_POST") {
     creativeFields = { name: `${strategy.business_goal} — creative`, object_story_id: creative.contentId };
   } else if (creative.source === "EXISTING_INSTAGRAM_POST") {
-    const igAccountId = await meta.getInstagramAccountId(accessToken, pageId);
-    if (!igAccountId) throw new Error("This Page has no Instagram Business Account connected — cannot attach the resolved Instagram post.");
+    const igAccountId = instagramId || await meta.getInstagramAccountId(accessToken, pageId);
+    if (!igAccountId) {
+      const err = new Error("No Instagram Business Account identity could be resolved for this Page — cannot attach the resolved Instagram post. Link the Instagram account to the Page, or reconnect Meta and approve the Instagram permission, then try again.");
+      err.code = "META_V2_INSTAGRAM_IDENTITY_REQUIRED";
+      throw err;
+    }
     // instagram_user_id, not instagram_actor_id — Meta deprecated the
     // latter in Marketing API v22.0 (migration deadline Jan 21, 2026,
     // already passed); source_instagram_media_id is unaffected. Both
@@ -394,7 +432,10 @@ async function attachCampaignCreative(stored, accessToken, adAccountId, adSetId,
     const parentLink = strategy.destination_url || stored.snapshot?.business?.storeUrl || creative.cards[0].link;
     creativeFields = {
       name: `${strategy.business_goal} — creative`,
-      object_story_spec: { page_id: pageId, link_data: { link: parentLink, child_attachments: childAttachments } },
+      // instagram_user_id alongside page_id when an identity resolved —
+      // without it Meta runs the ad under the Page identity only and
+      // Instagram placements/identity are not what was approved.
+      object_story_spec: { page_id: pageId, ...(instagramId ? { instagram_user_id: instagramId } : {}), link_data: { link: parentLink, child_attachments: childAttachments } },
     };
   } else if (creative.source === "PRODUCT_IMAGE") {
     const imgRes = await fetch(creative.imageUrl);
@@ -403,7 +444,7 @@ async function attachCampaignCreative(stored, accessToken, adAccountId, adSetId,
     const { hash } = await meta.uploadAdImage(accessToken, adAccountId, base64);
     creativeFields = {
       name: `${strategy.business_goal} — creative`,
-      object_story_spec: { page_id: pageId, link_data: { image_hash: hash, message: creative.primaryText, name: creative.productName, link: creative.link } },
+      object_story_spec: { page_id: pageId, ...(instagramId ? { instagram_user_id: instagramId } : {}), link_data: { image_hash: hash, message: creative.primaryText, name: creative.productName, link: creative.link } },
     };
   } else {
     throw new Error(`Unrecognized resolved creative source "${creative.source}".`);
@@ -492,6 +533,14 @@ async function attachCampaignCreative(stored, accessToken, adAccountId, adSetId,
   if (creative.source === "EXISTING_INSTAGRAM_POST" && verifyCreative.object_story_spec?.source_instagram_media_id !== creative.contentId) {
     throw new Error(`Creative verification failed: readback source_instagram_media_id (${verifyCreative.object_story_spec?.source_instagram_media_id}) does not match the resolved post (${creative.contentId}).`);
   }
+  // When an Instagram identity was sent (product/carousel alongside
+  // page_id, or an existing Instagram post), the read-back — which
+  // requests object_story_spec in full (api.js getAdCreative) — must
+  // confirm Meta actually stored it, not silently dropped it.
+  const sentInstagramId = creativeFields.object_story_spec?.instagram_user_id || null;
+  if (sentInstagramId && verifyCreative.object_story_spec?.instagram_user_id !== sentInstagramId) {
+    throw new Error(`Creative verification failed: readback instagram_user_id (${verifyCreative.object_story_spec?.instagram_user_id || "none"}) does not match the resolved Instagram identity (${sentInstagramId}) that was sent.`);
+  }
   if (creative.source === "PRODUCT_IMAGE" && creative.layout === "CAROUSEL") {
     // Round 48 — every card, not just the first/last, the same "confirm
     // what was actually applied, never just trust the create response"
@@ -559,7 +608,8 @@ function loadExecutable(userId, conversationId, strategyId) {
 
 async function executeCampaignMode(stored, accessToken, userId, currency) {
   const { strategy, resolvedAssets } = stored;
-  const targeting = buildV2Targeting(strategy);
+  const instagramId = await resolveInstagramIdForExecution(accessToken, resolvedAssets);
+  const targeting = buildV2Targeting(strategy, { instagramId });
   // Fail fast, before any Meta network call (including the campaign
   // create — a broken targeting spec is now caught before that call too,
   // rather than after a campaign already exists that then needs cleanup)
@@ -661,7 +711,7 @@ async function executeCampaignMode(stored, accessToken, userId, currency) {
   try {
     adSet = await meta.createAdSet(accessToken, resolvedAssets.adAccountId, adSetParams);
     logger.info("meta_expert_v2.execute_strategy.adset_response", { strategyId: stored.id, adSet });
-    creativeResult = await attachCampaignCreative(stored, accessToken, resolvedAssets.adAccountId, adSet.id, campaign.id, resolvedAssets.pageId);
+    creativeResult = await attachCampaignCreative(stored, accessToken, resolvedAssets.adAccountId, adSet.id, campaign.id, resolvedAssets.pageId, instagramId);
   } catch (err) {
     try {
       await meta.setCampaignStatus(accessToken, campaign.id, "DELETED");
@@ -758,6 +808,17 @@ async function executeExplicitAction(stored, accessToken, userId, conversationId
     err.code = "META_V2_EXPLICIT_ACTION_CTA_UNSUPPORTED";
     throw err;
   }
+  // Placements/targeting are built (and validated) BEFORE the campaign is
+  // created: MANUAL placements map onto publisher_platforms + positions
+  // exactly as in campaign mode, unknown/MANUAL-without-placements and
+  // Instagram-only-without-identity refuse here with nothing created in
+  // Meta — never a silent Advantage+ ad set under an approved manual
+  // placement. Age/gender ride along when the strategy carries them.
+  const instagramId = await resolveInstagramIdForExecution(accessToken, resolvedAssets);
+  const explicitTargeting = buildV2Targeting(
+    { ...strategy, countries: strategy.countries || ["PK"] },
+    { instagramId }
+  );
   const campaignParams = { name: campaignNameForStrategy(strategy), objective, status: "PAUSED", isAdsetBudgetSharingEnabled: false };
   // Diagnostic logging (round 31) — see executeCampaignMode's matching log
   // lines above; kept here too so a live report is distinguishable by
@@ -783,7 +844,7 @@ async function executeExplicitAction(stored, accessToken, userId, conversationId
       billing_event: "IMPRESSIONS",
       optimization_goal: explicitActionOptimizationGoal(strategy.action_type),
       bid_strategy: "LOWEST_COST_WITHOUT_CAP",
-      targeting: buildTargeting({ countries: strategy.countries || ["PK"] }),
+      targeting: explicitTargeting,
       status: "PAUSED",
     };
     logger.info("meta_expert_v2.execute_strategy.explicit_action.adset_request", { strategyId: stored.id, adAccountId: resolvedAssets.adAccountId, body: adSetParams });
@@ -817,6 +878,7 @@ async function executeExplicitAction(stored, accessToken, userId, conversationId
         {
           adAccountId: resolvedAssets.adAccountId, adSetId: adSet.id, pageId: resolvedAssets.pageId, name: strategy.business_goal,
           imageReferenceId: resolvedAssets.contentId, primaryText: strategy.reasoning_summary, headline: strategy.business_goal, link: strategy.destination_url,
+          instagramUserId: instagramId || undefined,
         },
         { userId, conversationId }
       );

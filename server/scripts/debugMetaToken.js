@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 // Read-only diagnostic for a user's stored Meta Ads token — reports what
 // Meta's OWN endpoints say about it, rather than trusting this app's
-// `integrations.scopes` column (which only ever stores the scopes
-// REQUESTED at OAuth time, never verifies what Meta actually granted — see
-// oauth.js's exchangeForLongLivedToken and the Meta Ads integration audit
-// this same session).
+// `integrations.scopes` column (which now stores the GRANTED scopes the
+// OAuth callback read back from /me/permissions, but rows connected before
+// that fix still hold only the REQUESTED list).
+//
+// REQUIRED_SCOPES is derived from oauth.js getRequestedScopes() — the
+// single source the authorization URL itself uses — including the
+// env-gated Instagram scopes when META_INSTAGRAM_SCOPE_ENABLED=true in
+// this script's environment, exactly as the running app would request.
 //
 // Every check this script makes is a GET against a read-only Meta
 // endpoint: /debug_token, /me/permissions, /act_.../ (fields=id,name,
@@ -27,10 +31,11 @@
 // itself is only ever used inline in one request URL, never logged.
 import db from "../db.js";
 import { getConnection } from "../integrations/manager.js";
+import { getRequestedScopes } from "../integrations/meta/oauth.js";
 
 // Same META_API_VERSION default as integrations/meta/api.js / oauth.js.
 const API_VERSION = process.env.META_API_VERSION || "v25.0";
-const REQUIRED_SCOPES = ["ads_read", "ads_management", "business_management", "pages_show_list", "pages_read_engagement", "pages_manage_ads"];
+const REQUIRED_SCOPES = getRequestedScopes();
 const DEFAULT_AD_ACCOUNT_ID = "237956315579168";
 
 function resolveUserId(idOrEmail) {
@@ -178,7 +183,7 @@ async function main() {
     console.log("Result:", JSON.stringify(campaignsResult.data));
   }
 
-  console.log("\n--- For reference: this app's stored `scopes` column (REQUESTED at OAuth time, not a verified grant) ---");
+  console.log("\n--- For reference: this app's stored `scopes` column (GRANTED scopes recorded at OAuth callback time; older rows may still hold the requested list) ---");
   console.log(JSON.stringify(JSON.parse(db.prepare("SELECT scopes FROM integrations WHERE userId = ? AND provider = 'meta_ads' AND orgId IS NULL").get(userId)?.scopes || "[]")));
 }
 

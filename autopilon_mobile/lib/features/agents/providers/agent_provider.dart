@@ -13,12 +13,14 @@ class AgentsState {
   final bool loading;
   final String? busyId;
   final String? error;
+  final bool showArchived;
 
   const AgentsState({
     this.agents = const [],
     this.loading = true,
     this.busyId,
     this.error,
+    this.showArchived = false,
   });
 
   AgentsState copyWith({
@@ -27,12 +29,14 @@ class AgentsState {
     String? busyId,
     bool clearBusy = false,
     String? error,
+    bool? showArchived,
   }) =>
       AgentsState(
         agents: agents ?? this.agents,
         loading: loading ?? this.loading,
         busyId: clearBusy ? null : (busyId ?? this.busyId),
         error: error,
+        showArchived: showArchived ?? this.showArchived,
       );
 }
 
@@ -45,7 +49,7 @@ class AgentsController extends StateNotifier<AgentsState> {
   Future<void> load() async {
     state = state.copyWith(loading: true);
     final repo = _ref.read(agentRepositoryProvider);
-    final result = await repo.list();
+    final result = await repo.list(includeArchived: state.showArchived);
     if (result.isSuccess) {
       state = state.copyWith(agents: result.data ?? [], loading: false);
     } else {
@@ -57,6 +61,31 @@ class AgentsController extends StateNotifier<AgentsState> {
     final repo = _ref.read(agentRepositoryProvider);
     await repo.delete(id);
     await load();
+  }
+
+  Future<void> toggleShowArchived() async {
+    state = state.copyWith(showArchived: !state.showArchived);
+    await load();
+  }
+
+  Future<void> archive(String id) async {
+    state = state.copyWith(busyId: id);
+    try {
+      await _ref.read(agentRepositoryProvider).archive(id);
+      await load();
+    } finally {
+      state = state.copyWith(clearBusy: true);
+    }
+  }
+
+  Future<void> unarchive(String id) async {
+    state = state.copyWith(busyId: id);
+    try {
+      await _ref.read(agentRepositoryProvider).unarchive(id);
+      await load();
+    } finally {
+      state = state.copyWith(clearBusy: true);
+    }
   }
 
   Future<void> clone(String id) async {

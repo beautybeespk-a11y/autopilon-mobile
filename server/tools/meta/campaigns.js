@@ -38,6 +38,17 @@ function token(context) {
   return requireValidToken(context.userId, "meta_ads");
 }
 
+// Instagram identity for a Page, resolved the one honest way
+// (api.js resolveInstagramIdentity): Page-linked preferred, explicit
+// ambiguity instead of a silent first match, missing-scope/not-linked/
+// fetch-error distinguished. Returns the identity object; callers decide
+// whether a missing identity is fatal (boosting an IG post) or simply
+// omitted (a product image creative that can run on the Page identity).
+async function instagramIdentityForPage(accessToken, pageId, preferredInstagramId = null) {
+  return meta.resolveInstagramIdentity(accessToken, pageId, { preferredInstagramId })
+    .catch((err) => ({ status: "fetch_failed", accountId: null, username: null, candidates: [], reason: `Instagram lookup failed (${err.message}). Try again shortly.` }));
+}
+
 // Confirmed live: an agent called "meta.list_ad_accounts" and got
 // "Unknown tool" — this file's older tools (list_ad_accounts,
 // list_campaigns, create_campaign, update_campaign, pause_campaign,
@@ -256,25 +267,36 @@ registerTool({
   async execute(parameters, context) {
     const accessToken = token(context);
     const pageId = await resolvePageId({ accessToken, providedPageId: parameters.pageId, userId: context.userId });
-    const igAccountId = await meta.getInstagramAccountId(accessToken, pageId);
-    if (!igAccountId) return { posts: [], instagramConnected: false };
+    const identity = await instagramIdentityForPage(accessToken, pageId);
+    if (!identity.accountId) {
+      // Distinguish missing permission / not linked / ambiguous / fetch
+      // error — the remedy differs for each; `reason` says which, plainly.
+      return { posts: [], instagramConnected: false, instagramStatus: identity.status, candidates: identity.candidates || [], reason: identity.reason };
+    }
     // Reading Page metadata (above) and reading actual Instagram content
-    // (below) need different permissions — this app currently only
-    // requests the former (see oauth.js's SCOPES comment on why
-    // instagram_basic isn't requested), so this can legitimately fail
-    // even when an IG account IS linked. Degrade to an empty list with a
-    // clear reason rather than surfacing Meta's raw permission error.
+    // (below) need different permissions — instagram_basic is env-gated
+    // (oauth.js), so this can legitimately fail even when an IG account
+    // IS linked. Degrade to an empty list with a clear, classified reason
+    // rather than surfacing Meta's raw permission error.
     try {
       // Round 50 — meta.listInstagramPosts returns {items, hasMore} (a
       // real, bounded fetch, never the account's complete media history).
-      const { items, hasMore } = await meta.listInstagramPosts(accessToken, igAccountId);
+      const { items, hasMore } = await meta.listInstagramPosts(accessToken, identity.accountId);
       return {
         instagramConnected: true,
+        instagramUsername: identity.username || null,
         posts: items.map((p) => ({ id: p.id, caption: p.caption || null, mediaType: p.media_type, mediaUrl: p.media_url, permalink: p.permalink, timestamp: p.timestamp })),
         hasMore,
       };
     } catch (err) {
-      return { instagramConnected: true, posts: [], reason: `Instagram account is linked, but reading its posts isn't available yet (${err.message}). Facebook post boosting still works.` };
+      const permissionRefusal = err.code === 10 || err.code === 200 || /instagram_basic|pages_read_user_content|permission/i.test(err.message || "");
+      return {
+        instagramConnected: true, instagramUsername: identity.username || null, posts: [],
+        instagramStatus: permissionRefusal ? "missing_scope" : "fetch_failed",
+        reason: permissionRefusal
+          ? `Instagram account is linked, but reading its posts isn't available yet — the Instagram permission (instagram_basic) is missing on this Meta connection. Reconnect your Meta account and approve the Instagram permission when Meta asks, then try again. Facebook post boosting still works. (Meta said: ${err.message})`
+          : `Instagram account is linked, but reading its posts failed (${err.message}). This looks like a temporary Meta/fetch problem — try again shortly. Facebook post boosting still works.`,
+      };
     }
   },
 });
@@ -311,8 +333,9 @@ registerTool({
       creativeFields = { name: `${parameters.name} — creative`, object_story_id: parameters.postId };
     } else {
       const pageId = await resolvePageId({ accessToken, providedPageId: parameters.pageId, userId: context.userId });
-      const igAccountId = await meta.getInstagramAccountId(accessToken, pageId);
-      if (!igAccountId) throw new Error("This Page has no Instagram Business Account connected.");
+      const identity = await instagramIdentityForPage(accessToken, pageId);
+      const igAccountId = identity.accountId;
+      if (!igAccountId) throw new Error(identity.reason || "This Page has no Instagram Business Account connected.");
       // instagram_user_id, not instagram_actor_id — Meta deprecated the
       // latter in Marketing API v22.0 (migration deadline Jan 21, 2026,
       // already passed); source_instagram_media_id is unaffected. Both
@@ -351,6 +374,7 @@ registerTool({
       description: { type: "string" },
       link: { type: "string" },
       callToAction: { type: "string", description: "e.g. LEARN_MORE, SHOP_NOW, SIGN_UP, DOWNLOAD" },
+      instagramUserId: { type: "string", description: "Optional — a real Instagram Business Account id already resolved for this Page. Omit to auto-resolve from the Page; never pass a made-up value." },
     },
     required: ["adSetId", "name", "primaryText", "headline", "link"],
   },
@@ -377,10 +401,15 @@ registerTool({
       base64 = Buffer.from(await imgRes.arrayBuffer()).toString("base64");
     }
     const { hash } = await meta.uploadAdImage(accessToken, adAccountId, base64);
+    // instagram_user_id alongside page_id whenever an identity resolves
+    // for this Page — without it the ad runs under the Page identity only.
+    const instagramUserId = parameters.instagramUserId
+      || (await instagramIdentityForPage(accessToken, pageId)).accountId;
     const creative = await meta.createAdCreative(accessToken, adAccountId, {
       name: `${parameters.name} — creative`,
       object_story_spec: {
         page_id: pageId,
+        ...(instagramUserId ? { instagram_user_id: instagramUserId } : {}),
         link_data: {
           image_hash: hash,
           message: parameters.primaryText,
@@ -442,6 +471,7 @@ registerTool({
       headline: { type: "string" },
       link: { type: "string" },
       callToAction: { type: "string", description: "e.g. LEARN_MORE, SHOP_NOW, SIGN_UP, DOWNLOAD" },
+      instagramUserId: { type: "string", description: "Optional — a real Instagram Business Account id already resolved for this Page. Omit to auto-resolve from the Page; never pass a made-up value." },
     },
     required: ["adSetId", "name", "videoId", "link"],
   },
@@ -451,10 +481,13 @@ registerTool({
     const accessToken = token(context);
     const adAccountId = await resolveAdAccountId({ userId: context.userId, accessToken, providedAdAccountId: parameters.adAccountId });
     const pageId = await resolvePageId({ accessToken, providedPageId: parameters.pageId, userId: context.userId });
+    const instagramUserId = parameters.instagramUserId
+      || (await instagramIdentityForPage(accessToken, pageId)).accountId;
     const creative = await meta.createAdCreative(accessToken, adAccountId, {
       name: `${parameters.name} — creative`,
       object_story_spec: {
         page_id: pageId,
+        ...(instagramUserId ? { instagram_user_id: instagramUserId } : {}),
         video_data: {
           video_id: parameters.videoId,
           image_url: parameters.thumbnailUrl,

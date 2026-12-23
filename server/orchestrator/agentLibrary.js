@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import db from "../db.js";
 import { cryptoRandom } from "../middleware.js";
 import { createNotification } from "./notifications.js";
-import { createAgent, getTemplateSyncInfo, syncAgentFromTemplate } from "./agentManager.js";
+import { createAgent, getTemplateSyncInfo, syncAgentFromTemplate, loadAgentWithSkills } from "./agentManager.js";
 import { isFeatureEnabled } from "./featureFlags.js";
 
 // Static starter templates. Installing one just calls the same createAgent()
@@ -193,6 +193,17 @@ export function installTemplate(userId, templateId, overrideName, orgId) {
   if (template.id.endsWith("-v2") && !v2Enabled(userId, orgId)) {
     throw new Error(`Template "${templateId}" is not yet available.`);
   }
+  // Installing a template the user already has must not mint a duplicate
+  // agent (the exact pile-up behind the duplicate Meta Ads agents):
+  // return their existing non-archived copy, flagged alreadyInstalled so
+  // callers can say "you already have this" instead of "installed". An
+  // ARCHIVED copy does not block a fresh install — archiving was the
+  // owner saying they are done with that copy. Existing callers just
+  // navigate to agent.id, which keeps working either way.
+  const existing = db.prepare(
+    "SELECT id FROM agents WHERE userId = ? AND templateId = ? AND archivedAt IS NULL ORDER BY createdAt ASC LIMIT 1"
+  ).get(userId, template.id);
+  if (existing) return { ...loadAgentWithSkills(existing.id), alreadyInstalled: true };
   return createAgent(userId, {
     name: overrideName || template.name,
     description: template.description,
@@ -298,9 +309,11 @@ export function keepTemplateUpdate(userId, agentId) {
 // opts: { userId } limits to that owner's agents; omit for all (boot/admin).
 // opts.notify injectable for tests.
 export function runTemplateSyncSweep({ userId = null, notify = createNotification } = {}) {
+  // Archived agents are out of circulation — never auto-update or nag
+  // about an agent the owner deliberately put away.
   const agents = userId
-    ? db.prepare("SELECT * FROM agents WHERE templateId IS NOT NULL AND userId = ?").all(userId)
-    : db.prepare("SELECT * FROM agents WHERE templateId IS NOT NULL").all();
+    ? db.prepare("SELECT * FROM agents WHERE templateId IS NOT NULL AND archivedAt IS NULL AND userId = ?").all(userId)
+    : db.prepare("SELECT * FROM agents WHERE templateId IS NOT NULL AND archivedAt IS NULL").all();
   const result = { checked: 0, autoUpdated: [], notices: [], adopted: [], skipped: 0 };
   for (const agent of agents) {
     const template = AGENT_TEMPLATES.find((t) => t.id === agent.templateId);

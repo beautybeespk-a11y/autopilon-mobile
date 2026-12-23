@@ -39,12 +39,14 @@ const MANUAL_FIELDS = {
 function readUrlNotice() {
   const params = new URLSearchParams(window.location.search);
   const metaConnected = params.get("meta_connected");
+  const metaWarning = params.get("meta_warning");
   const metaError = params.get("meta_error");
   const gmailConnected = params.get("gmail_connected");
   const gmailError = params.get("gmail_error");
-  if (metaConnected || metaError || gmailConnected || gmailError) {
+  if (metaConnected || metaWarning || metaError || gmailConnected || gmailError) {
     window.history.replaceState({}, "", window.location.pathname);
   }
+  if (metaWarning) return { type: "error", message: metaWarning };
   if (metaConnected) return { type: "success", message: "Meta Ads connected." };
   if (metaError) return { type: "error", message: metaError };
   if (gmailConnected) return { type: "success", message: "Gmail connected." };

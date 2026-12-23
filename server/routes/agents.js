@@ -5,6 +5,7 @@ import {
   createAgent, updateAgent, cloneAgent, setAgentStatus, deleteAgent,
   getVersionHistory, restoreVersion, getAgentHealth, getAgentStats,
   listAccessibleAgents, canAccessAgent, canManageAgent, agentScope,
+  archiveAgent, unarchiveAgent, annotateDuplicateGroupSizes,
 } from "../orchestrator/agentManager.js";
 import { listAgentMessages } from "../orchestrator/agentRouter.js";
 import { hasPermission } from "../orchestrator/rbac.js";
@@ -12,8 +13,15 @@ import { hasPermission } from "../orchestrator/rbac.js";
 const router = Router();
 router.use(requireAuth);
 
+// Archived agents are hidden by default; ?archived=true is the explicit
+// "show archived" view (includes them, flagged by archivedAt, so the
+// owner can restore). duplicateGroupSize badges likely-duplicate groups
+// (same owner + template, or same owner + name) — informational only.
 router.get("/", (req, res) => {
-  const agents = listAccessibleAgents(req.session.userId).map((a) => ({
+  const includeArchived = req.query.archived === "true";
+  const agents = annotateDuplicateGroupSizes(
+    listAccessibleAgents(req.session.userId, { includeArchived })
+  ).map((a) => ({
     ...a, scope: agentScope(a), isOwner: a.userId === req.session.userId,
   }));
   res.json(agents);
@@ -122,6 +130,28 @@ router.get("/:id/messages", (req, res) => {
   const agent = db.prepare("SELECT id FROM agents WHERE id = ? AND userId = ?").get(req.params.id, req.session.userId);
   if (!agent) return res.status(404).json({ error: "Agent not found" });
   res.json(listAgentMessages(req.session.userId, req.params.id));
+});
+
+// Owner-only archive/restore. Archiving hides the agent from lists and
+// pickers; it deletes nothing and the owner can restore it any time.
+router.post("/:id/archive", (req, res) => {
+  try {
+    const agent = archiveAgent(req.session.userId, req.params.id);
+    logActivity(db, req.session.userId, "agent_archived", `Archived agent "${agent.name}"`);
+    res.json(agent);
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+router.post("/:id/unarchive", (req, res) => {
+  try {
+    const agent = unarchiveAgent(req.session.userId, req.params.id);
+    logActivity(db, req.session.userId, "agent_unarchived", `Restored agent "${agent.name}" from archive`);
+    res.json(agent);
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
 });
 
 router.delete("/:id", (req, res) => {

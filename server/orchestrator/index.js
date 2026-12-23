@@ -4,6 +4,7 @@ import { chatComplete } from "../ai/provider.js";
 import { listToolsForSkills, getTool } from "../tools/registry.js";
 import { getAgentSkillIds } from "./permissions.js";
 import { runTool, resumeAfterConfirmation } from "./executor.js";
+import { resolveApprovalNotifications } from "./notifications.js";
 import { enforceQuota } from "./billing.js";
 import { enforceSpendLimit } from "./costControls.js";
 import { recordAiTextUsage } from "./costEngine.js";
@@ -3059,6 +3060,7 @@ export async function orchestrate({ userId, agentId, conversationId, userMessage
         if (strategyIsStale) {
           db.prepare("UPDATE confirmation_requests SET status = 'expired', resolvedAt = ? WHERE id = ?")
             .run(new Date().toISOString(), pendingConfirmation.id);
+          resolveApprovalNotifications(pendingConfirmation.id);
           trace.push(traceStep("completed", "Pending approval was for a strategy that has since changed — expired, re-presenting the current recommendation.", "done"));
           // Fall through to the normal model loop below: it will present
           // the current recommendation and wait for a fresh approval.

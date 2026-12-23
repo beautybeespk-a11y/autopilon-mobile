@@ -25,6 +25,7 @@ import { resolveCatalogId } from "../../tools/shared/metaCatalogId.js";
 import { PURCHASE_LIKE_EVENTS } from "./strategySchema.js";
 import { learnConnectionDefault } from "../../integrations/manager.js";
 import { userMessageConfirmsAssetChoice } from "./policy.js";
+import { isInstagramOnlyPlacements } from "./placements.js";
 
 const SEMANTIC_REFS = new Set(["default_ad_account", "default_facebook_page", "default_instagram_identity", "default_pixel", "default_catalog"]);
 
@@ -132,12 +133,63 @@ export async function resolveStrategyAssets(strategy, { userId, accessToken, pri
     }
   }
 
+  // Instagram identity is resolved WHENEVER the Page resolves — not only
+  // when the strategy happened to reference instagram_identity. Product/
+  // carousel creatives carry instagram_user_id alongside page_id when an
+  // identity exists, and Instagram-only placements require one, so the
+  // identity must be known at build time for every strategy, with its
+  // real username for the recommendation text. Ambiguity is explicit
+  // (candidates recorded, no silent first match); a missing identity only
+  // becomes a resolution ERROR when something actually needs it (an
+  // explicit instagram_identity reference, an Instagram boost, or
+  // Instagram-only placements) — otherwise the status/reason is recorded
+  // on the resolved assets and the strategy proceeds on Facebook.
+  resolved.instagramStatus = null;
+  resolved.instagramReason = null;
+  resolved.instagramCandidates = null;
   if (resolved.pageId) {
     if (priorResolved?.instagramId && pageReused && !explicitAssetChanges.has("instagram_identity")) {
       resolved.instagramId = priorResolved.instagramId;
       names.instagramUsername = priorResolved.instagramUsername || null;
-    } else if (strategy.instagram_identity || strategy.mode === "explicit_action") {
-      resolved.instagramId = await meta.getInstagramAccountId(accessToken, resolved.pageId).catch(() => null);
+      resolved.instagramStatus = "exists";
+    } else {
+      const explicitInstagramId = explicitAssetRef(strategy.instagram_identity, "instagram_identity", explicitAssetChanges);
+      // Reuse the snapshot's identity read when it was taken against this
+      // same Page (the common build path — snapshot is gathered fresh
+      // immediately before resolution), unless the user explicitly named
+      // a different Instagram account this turn.
+      const snapshotIg = snapshot?.metaAssets?.instagram;
+      const snapshotUsable = !explicitInstagramId && snapshotIg
+        && (snapshotIg.account?.viaPageId === resolved.pageId
+          || (!snapshotIg.account && snapshot?.metaAssets?.defaultPage?.id === resolved.pageId));
+      const identity = snapshotUsable
+        ? {
+            status: snapshotIg.status,
+            accountId: snapshotIg.account?.accountId || null,
+            username: snapshotIg.account?.username || null,
+            candidates: snapshotIg.candidates || [],
+            reason: snapshotIg.reason || null,
+          }
+        : await meta.resolveInstagramIdentity(accessToken, resolved.pageId, { preferredInstagramId: explicitInstagramId || null })
+            .catch((err) => ({ status: "fetch_failed", accountId: null, username: null, candidates: [], reason: `Instagram lookup failed (${err.message}). Try again shortly.` }));
+      resolved.instagramId = identity.accountId || null;
+      names.instagramUsername = identity.username || null;
+      resolved.instagramStatus = identity.status;
+      resolved.instagramReason = identity.reason || null;
+      resolved.instagramCandidates = identity.candidates?.length ? identity.candidates : null;
+      const instagramNeeded = Boolean(strategy.instagram_identity)
+        || strategy.action_type === "BOOST_INSTAGRAM_POST"
+        || isInstagramOnlyPlacements(strategy);
+      if (!resolved.instagramId && instagramNeeded) {
+        const candidateNote = identity.status === "ambiguous" && identity.candidates?.length
+          ? ` Available Instagram accounts: ${identity.candidates.map((c) => (c.username ? `@${c.username}` : c.id)).join(", ")}.`
+          : "";
+        resolutionErrors.push({
+          field: "instagram_identity",
+          message: `${identity.reason || "No Instagram identity could be resolved for the connected Facebook Page."}${candidateNote}`,
+          code: identity.status === "missing_scope" ? "META_V2_INSTAGRAM_SCOPE_MISSING" : "META_V2_INSTAGRAM_IDENTITY_REQUIRED",
+        });
+      }
     }
   }
 

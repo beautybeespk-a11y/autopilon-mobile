@@ -2,7 +2,7 @@ import db from "../db.js";
 import { cryptoRandom } from "../middleware.js";
 import { getTool, validateParameters, toolRequiresConfirmation } from "../tools/registry.js";
 import { toolAvailableToAgent } from "./permissions.js";
-import { createNotification } from "./notifications.js";
+import { createNotification, resolveApprovalNotifications, resolveApprovalNotificationsForExecutions } from "./notifications.js";
 import { getStoredPlan, getActivePlanForConversation } from "../agents/metaExpert/planner.js";
 import { getStoredStrategy, getActiveStrategyForConversation, recordStrategyApproval } from "../agents/metaExpertV2/strategyStore.js";
 import { fingerprintStrategy } from "../agents/metaExpertV2/policy.js";
@@ -47,11 +47,20 @@ export function createConfirmationRequest({ executionId, userId, toolName, reaso
   if (!automationRunId) {
     const execution = db.prepare("SELECT conversationId FROM tool_executions WHERE id = ?").get(executionId);
     if (execution?.conversationId) {
-      db.prepare(
-        `UPDATE confirmation_requests SET status = 'expired', resolvedAt = ?
+      const superseded = db.prepare(
+        `SELECT id FROM confirmation_requests
          WHERE userId = ? AND toolName = ? AND status = 'pending' AND automationRunId IS NULL
            AND executionId IN (SELECT id FROM tool_executions WHERE conversationId = ?)`
-      ).run(now(), userId, toolName, execution.conversationId);
+      ).all(userId, toolName, execution.conversationId).map((r) => r.id);
+      if (superseded.length) {
+        db.prepare(
+          `UPDATE confirmation_requests SET status = 'expired', resolvedAt = ?
+           WHERE id IN (${superseded.map(() => "?").join(",")})`
+        ).run(now(), ...superseded);
+        // A superseded card's "needs your approval" notification is just
+        // as stale as the card — retire it with the card.
+        resolveApprovalNotifications(superseded);
+      }
     }
   }
   const id = cryptoRandom();
@@ -66,6 +75,8 @@ export function createConfirmationRequest({ executionId, userId, toolName, reaso
     title: "Action needs your approval",
     body: reason || `"${toolName}" is waiting for your confirmation.`,
     link: automationRunId ? "/app/automations" : "/app/chat",
+    confirmationId: id,
+    expiresAt,
   });
   return id;
 }
@@ -159,6 +170,10 @@ export async function resumeAfterConfirmation({ executionId, approved }) {
   // approval itself still happened, exactly as the route already does.
   db.prepare("UPDATE confirmation_requests SET status = ?, resolvedAt = ? WHERE executionId = ? AND status = 'pending'")
     .run(approved ? "approved" : "rejected", now(), executionId);
+  // The approval is decided either way — its notification must not stay
+  // unread. By executionId, not pending-status, because the card-click
+  // route flips the confirmation row before calling this.
+  resolveApprovalNotificationsForExecutions(executionId);
   if (!approved) {
     setExecutionStatus(executionId, "failed", { error: "Rejected by user", completedAt: now() });
     const onRejected = onRejectedHandlers[execution.toolName];

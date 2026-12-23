@@ -1,10 +1,16 @@
 class Conversation {
   final String id;
   final String title;
-  Conversation({required this.id, required this.title});
+  final String? agentId;
+  // Server-computed: the stored agent still exists and this user can use
+  // it. False with a non-null agentId = an old chat whose agent is gone.
+  final bool agentAvailable;
+  Conversation({required this.id, required this.title, this.agentId, this.agentAvailable = false});
   factory Conversation.fromJson(Map<String, dynamic> json) => Conversation(
         id: json['id']?.toString() ?? '',
         title: json['title'] ?? 'Untitled',
+        agentId: json['agentId']?.toString(),
+        agentAvailable: json['agentAvailable'] == true,
       );
 }
 
@@ -52,15 +58,22 @@ class ChatMessage {
     this.confirmation,
   });
 
-  factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
-        id: json['id']?.toString() ?? '',
-        role: json['role'] ?? 'assistant',
-        content: json['content'] ?? '',
-        trace: json['trace'] as List<dynamic>?,
-        confirmation: json['confirmation'] != null
-            ? Confirmation.fromJson(json['confirmation'] as Map<String, dynamic>)
-            : null,
-      );
+  factory ChatMessage.fromJson(Map<String, dynamic> json) {
+    // Stored messages carry trace/confirmation inside `meta` (the web
+    // client spreads meta over the message); accept top-level too.
+    final meta = json['meta'] is Map ? Map<String, dynamic>.from(json['meta'] as Map) : null;
+    final trace = json['trace'] ?? meta?['trace'];
+    final confirmation = json['confirmation'] ?? meta?['confirmation'];
+    return ChatMessage(
+      id: json['id']?.toString() ?? '',
+      role: json['role'] ?? 'assistant',
+      content: json['content'] ?? '',
+      trace: trace is List ? trace : null,
+      confirmation: confirmation is Map
+          ? Confirmation.fromJson(Map<String, dynamic>.from(confirmation))
+          : null,
+    );
+  }
 
   ChatMessage copyWith({String? content, Confirmation? confirmation, bool clearConfirmation = false}) =>
       ChatMessage(

@@ -3,6 +3,7 @@
 import assert from "node:assert";
 import db from "../db.js";
 import { AGENT_TEMPLATES, installTemplate, getTemplateSyncStatus, updateAgentFromTemplate, keepTemplateUpdate, runTemplateSyncSweep, templateVersionOf, diffSummary } from "../orchestrator/agentLibrary.js";
+import { archiveAgent } from "../orchestrator/agentManager.js";
 
 let checks = 0;
 const ok = (c, m) => { assert(c, m); checks++; };
@@ -32,7 +33,9 @@ r = runTemplateSyncSweep({ userId: "u1", notify });
 ok(r.autoUpdated.length === 0 && r.notices.length === 0, "second sweep idempotent");
 
 // Customized agent: never overwritten, notice once.
+archiveAgent("u1", a1.id);
 const a2 = installTemplate("u1", "seo-expert", "My SEO");
+ok(a2.id !== a1.id, "install after archiving creates a fresh agent");
 db.prepare("UPDATE agents SET instructions='MY CUSTOM RULES', templateSyncedInstructions='OLD TEMPLATE TEXT', templateVersion='oldver' WHERE id=?").run(a2.id);
 r = runTemplateSyncSweep({ userId: "u1", notify });
 ok(r.notices.includes(a2.id) && !r.autoUpdated.includes(a2.id), "customized gets notice, not overwrite");
@@ -50,12 +53,14 @@ ok(db.prepare("SELECT instructions FROM agents WHERE id=?").get(a2.id).instructi
 ok(db.prepare("SELECT COUNT(*) c FROM agent_template_sync_log WHERE agentId=? AND action='applied_over_customized'").get(a2.id).c === 1, "apply-over-customized audited");
 
 // Legacy agent: templateId but no snapshot -> treated customized, notice only.
+archiveAgent("u1", a2.id);
 const a3 = installTemplate("u1", "seo-expert", "Legacy");
 db.prepare("UPDATE agents SET instructions='LEGACY TEXT', templateSyncedInstructions=NULL, templateVersion=NULL WHERE id=?").run(a3.id);
 r = runTemplateSyncSweep({ userId: "u1", notify });
 ok(r.notices.includes(a3.id) && db.prepare("SELECT instructions FROM agents WHERE id=?").get(a3.id).instructions === "LEGACY TEXT", "legacy unprovable agent preserved + notice");
 
 // Already-latest legacy: snapshot adopted silently, no notice.
+archiveAgent("u1", a3.id);
 const a4 = installTemplate("u1", "seo-expert", "Current");
 db.prepare("UPDATE agents SET templateSyncedInstructions=NULL, templateVersion=NULL WHERE id=?").run(a4.id);
 r = runTemplateSyncSweep({ userId: "u1", notify });

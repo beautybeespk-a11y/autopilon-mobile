@@ -5,11 +5,11 @@
 // alongside it, not a replacement of that gate).
 //
 // Scope: budget and audience/targeting (gender, age_min, age_max,
-// countries) — the only strategy fields that ever actually reach Meta's
-// real ad set (confirmed by reading buildV2Targeting, executor.js: it
-// only ever consumes countries/age_min/age_max/gender — locations,
-// targeting_approach, and placements are never sent to Meta at all,
-// regardless of mode). Creative is explicitly OUT of scope and refused
+// countries). Placements are NOT editable here, but an audience edit
+// replaces targeting wholesale at Meta, so the ancestor's manual
+// placements (and resolved Instagram identity) are carried into the
+// rebuilt targeting verbatim — an edit must never silently reset an
+// approved manual placement to Advantage+. Creative is explicitly OUT of scope and refused
 // outright — Meta ad creatives are effectively immutable once live; a
 // creative change means a brand-new creative and a new ad, a genuinely
 // different piece of work. Schedule (start_time/end_time) is also out of
@@ -326,10 +326,25 @@ function targetingDrift(liveTargeting, expectedTargeting, touchedFields) {
 function targetingEquivalent(a, b) {
   const countriesA = [...(a?.geo_locations?.countries || [])].sort();
   const countriesB = [...(b?.geo_locations?.countries || [])].sort();
+  const sortedOrNull = (v) => (Array.isArray(v) && v.length ? JSON.stringify([...v].sort()) : null);
+  // A placement field missing on ONE side is not proof of a difference:
+  // Meta omits publisher_platforms/positions for Advantage+ and may
+  // normalize them on read-back. Only two present-but-different lists
+  // (e.g. live Advantage+ platforms vs approved Instagram-only) count.
+  const placementFieldEquivalent = (x, y) => {
+    const a = sortedOrNull(x); const b = sortedOrNull(y);
+    return a === null || b === null || a === b;
+  };
   return JSON.stringify(countriesA) === JSON.stringify(countriesB)
     && (a?.age_min ?? null) === (b?.age_min ?? null)
     && (a?.age_max ?? null) === (b?.age_max ?? null)
-    && metaGendersToStrategyGender(a?.genders) === metaGendersToStrategyGender(b?.genders);
+    && metaGendersToStrategyGender(a?.genders) === metaGendersToStrategyGender(b?.genders)
+    // Placements count too: an audience edit that would change (or drop)
+    // the live publisher_platforms/positions is NOT equivalent, and the
+    // read-back must confirm placements survived the edit.
+    && placementFieldEquivalent(a?.publisher_platforms, b?.publisher_platforms)
+    && placementFieldEquivalent(a?.facebook_positions, b?.facebook_positions)
+    && placementFieldEquivalent(a?.instagram_positions, b?.instagram_positions);
 }
 
 // Builds the COMPLETE targeting spec to send — Meta's ad set update
@@ -344,6 +359,12 @@ function buildMergedTargetingStrategy(requestedChanges, liveTargeting, ancestorS
     age_min: "age_min" in requestedChanges ? requestedChanges.age_min : (liveTargeting?.age_min ?? ancestorStrategy.age_min),
     age_max: "age_max" in requestedChanges ? requestedChanges.age_max : (liveTargeting?.age_max ?? ancestorStrategy.age_max),
     countries: "countries" in requestedChanges ? requestedChanges.countries : (liveTargeting?.geo_locations?.countries?.length ? liveTargeting.geo_locations.countries : ancestorStrategy.countries),
+    // Placements are not editable in this flow, but they ARE part of the
+    // live targeting an audience edit replaces wholesale — carry the
+    // ancestor's approved placements forward so the edit cannot silently
+    // reset manual placements to Advantage+.
+    placements: ancestorStrategy.placements,
+    manual_placements: ancestorStrategy.manual_placements,
   };
 }
 
@@ -472,7 +493,7 @@ export async function applyCampaignEdit({ userId, conversationId, accessToken, s
 
     const audienceFieldsTouched = ["gender", "age_min", "age_max", "countries"].filter((f) => f in requestedChanges);
     if (audienceFieldsTouched.length) {
-      const expectedLiveTargeting = buildV2Targeting(ancestor.strategy);
+      const expectedLiveTargeting = buildV2Targeting(ancestor.strategy, { instagramId: ancestor.resolvedAssets?.instagramId || null });
       const drift = targetingDrift(liveAdSet.targeting, expectedLiveTargeting, audienceFieldsTouched);
       if (drift) {
         const err = new Error(`The live ${drift.field.replace(/_/g, " ")} has changed since this edit was proposed — Meta currently shows ${drift.liveValue}, not what this app last knew about. Someone may have changed it directly in Ads Manager. Propose the edit again to work from the current value.`);
@@ -480,7 +501,7 @@ export async function applyCampaignEdit({ userId, conversationId, accessToken, s
         throw err;
       }
       const mergedStrategy = buildMergedTargetingStrategy(requestedChanges, liveAdSet.targeting, ancestor.strategy);
-      const newTargeting = buildV2Targeting(mergedStrategy);
+      const newTargeting = buildV2Targeting(mergedStrategy, { instagramId: ancestor.resolvedAssets?.instagramId || null });
       if (!targetingEquivalent(newTargeting, liveAdSet.targeting)) {
         updateFields.targeting = newTargeting;
         for (const f of audienceFieldsTouched) appliedChanges[f] = requestedChanges[f];

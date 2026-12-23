@@ -211,6 +211,25 @@ export function getExecutedAncestorStrategy(userId, strategy) {
   return null;
 }
 
+// Every Meta campaign id this user's EXECUTED strategies created — the
+// daily check-in's paused-leftover check uses it to never flag a
+// campaign Autopilon itself created and the user may still resume.
+// Malformed executionResultJson rows are skipped, never thrown on.
+export function listExecutedCampaignIds(userId) {
+  if (!userId) return [];
+  const rows = db.prepare(
+    "SELECT executionResultJson FROM meta_v2_strategies WHERE userId = ? AND status = 'executed' AND executionResultJson IS NOT NULL"
+  ).all(userId);
+  const ids = [];
+  for (const r of rows) {
+    try {
+      const campaignId = JSON.parse(r.executionResultJson)?.campaignId;
+      if (campaignId) ids.push(String(campaignId));
+    } catch { /* skip malformed row */ }
+  }
+  return ids;
+}
+
 export function setStrategyStatus(strategyId, status) {
   db.prepare("UPDATE meta_v2_strategies SET status = ?, updatedAt = ? WHERE id = ?").run(status, new Date().toISOString(), strategyId);
 }

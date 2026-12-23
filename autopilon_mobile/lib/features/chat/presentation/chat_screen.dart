@@ -86,6 +86,43 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ],
               ),
             ),
+          if (state.chatError != null)
+            Container(
+              margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.amber.withOpacity(0.1),
+                border: Border.all(color: Colors.amber.withOpacity(0.4)),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded, size: 18, color: Colors.amber),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text('Something went wrong — ${state.chatError}')),
+                ],
+              ),
+            ),
+          if (state.agentNotice != null)
+            Container(
+              margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                border: Border.all(color: Colors.grey.withOpacity(0.4)),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded, size: 18, color: Colors.grey),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(state.agentNotice!)),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 16),
+                    onPressed: controller.clearAgentNotice,
+                  ),
+                ],
+              ),
+            ),
           Expanded(
             child: state.messages.isEmpty && !state.sending
                 ? _EmptyChat(agentSelected: state.agentId?.isNotEmpty == true, onSuggestion: controller.send)

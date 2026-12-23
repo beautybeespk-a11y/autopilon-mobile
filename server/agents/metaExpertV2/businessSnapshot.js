@@ -70,7 +70,7 @@ async function attempt(fn) {
   try {
     return { status: "exists", value: await fn(), reason: null };
   } catch (err) {
-    return { status: "fetch_failed", value: null, reason: err.message };
+    return { status: "fetch_failed", value: null, reason: err.message, errorCode: err.code ?? null, errorSubcode: err.subcode ?? null };
   }
 }
 
@@ -325,23 +325,29 @@ async function gatherMetaAssets(userId, accessToken, conn) {
   const pixelDefault = resolveDefault(pixels, defaults.pixelId);
   const catalogDefault = resolveDefault(catalogs, defaults.catalogId);
 
-  // Instagram: derived from the resolved default/single Page, not scanned
-  // across every connected Page — matches how a real strategy would
-  // resolve it (one Page -> at most one linked Instagram Business Account).
+  // Instagram: resolved whenever a Page resolves (saved default or the
+  // single connected Page), via the one identity resolver — Page-linked
+  // account preferred, Business-Portfolio fallback, explicit ambiguity
+  // instead of a silent first match, and missing-scope / not-linked /
+  // fetch-error kept distinct with plain reconnect guidance in `reason`
+  // (the fix differs for each, so collapsing them misleads the user).
   let instagram = null;
   let instagramStatus = "not_connected";
+  let instagramReason = pageDefault.resolution === "ambiguous"
+    ? "More than one Facebook Page is connected and no default Page is chosen, so no Instagram identity can be derived yet. Choose a default Facebook Page first."
+    : "No Facebook Page is connected/resolved yet, so no Instagram identity can be derived from it.";
+  let instagramCandidates = [];
   if (pageDefault.id) {
-    const igResult = await attempt(() => meta.getInstagramAccountId(accessToken, pageDefault.id));
-    if (igResult.status === "exists" && igResult.value) {
-      instagram = { accountId: igResult.value, viaPageId: pageDefault.id };
-      instagramStatus = "exists";
-    } else if (igResult.status === "fetch_failed") {
-      instagramStatus = "fetch_failed";
-    } else {
-      instagramStatus = "none_available";
+    const identity = await meta.resolveInstagramIdentity(accessToken, pageDefault.id, { preferredInstagramId: defaults.instagramAccountId || null })
+      .catch((err) => ({ status: "fetch_failed", accountId: null, username: null, candidates: [], reason: `Instagram lookup failed (${err.message}). Try again shortly.` }));
+    instagramStatus = identity.status;
+    instagramReason = identity.reason || null;
+    instagramCandidates = identity.candidates || [];
+    if (identity.status === "exists" && identity.accountId) {
+      instagram = { accountId: identity.accountId, username: identity.username || null, viaPageId: pageDefault.id, source: identity.source || null };
     }
   }
-  const defaultInstagramId = defaults.instagramAccountId && instagram?.accountId === defaults.instagramAccountId ? defaults.instagramAccountId : (instagram?.accountId || null);
+  const defaultInstagramId = instagram?.accountId || null;
 
   // Live bug (round 30): budget_daily is a bare number with no currency
   // attached anywhere, and nothing anywhere read the REAL ad account's
@@ -364,7 +370,7 @@ async function gatherMetaAssets(userId, accessToken, conn) {
     defaultPixel: pixelDefault,
     catalogs: { status: scopedAdAccountId ? catalogsResult.status : "not_connected", items: catalogs.map((c) => ({ id: c.id, name: c.name })) },
     defaultCatalog: catalogDefault,
-    instagram: { status: instagramStatus, account: instagram },
+    instagram: { status: instagramStatus, account: instagram, reason: instagramReason, candidates: instagramCandidates },
     defaultInstagramId,
   };
 }
@@ -733,7 +739,13 @@ export async function searchContentForProduct({ accessToken, pageId, instagramAc
   };
 }
 
-async function gatherRecentContent(accessToken, pageId, instagram, sampleProducts, productSearchName = null) {
+async function gatherRecentContent(accessToken, pageId, instagramIdentity, sampleProducts, productSearchName = null) {
+  // instagramIdentity is snapshot.metaAssets.instagram ({status, account,
+  // reason, candidates}) — the identity status is what lets the posts
+  // section say WHY there are no Instagram posts (missing permission vs
+  // not linked vs ambiguous vs a genuine fetch error) instead of one
+  // vague "not available".
+  const instagram = instagramIdentity?.account || null;
   // Stream A — the product search runs ONLY when a real product was
   // actually named (productSearchName non-null). Otherwise this behaves
   // exactly as before: one page, first MAX_RECENT_CONTENT items.
@@ -795,12 +807,32 @@ async function gatherRecentContent(accessToken, pageId, instagram, sampleProduct
   // Previously this reason was captured by attempt() and then silently
   // dropped here, leaving nothing for the policy layer or the model to
   // explain to the user.
-  const instagramReason = instagramPosts.status === "fetch_failed"
-    ? `Instagram account is linked, but reading its posts isn't available yet (${instagramPosts.reason}). Facebook post boosting still works.`
-    : instagramPosts.reason || null;
+  // Distinguish WHY Instagram posts are unavailable — the remedy is
+  // different in each case, and a vague "permissions issue" guess is
+  // exactly what must never reach the user:
+  //   missing_scope — identity resolved but Meta refused the media read
+  //     on permission grounds (code 10/200 / instagram_basic): reconnect
+  //     and approve the Instagram permission.
+  //   fetch_failed — a genuine fetch/Meta error: retry shortly.
+  //   identity not resolved — carry the identity resolver's own reason
+  //     (not linked / ambiguous / missing scope / no Page).
+  let instagramPostsStatus = instagramPosts.status;
+  let instagramReason = instagramPosts.reason || null;
+  if (instagramPosts.status === "fetch_failed") {
+    const permissionRefusal = instagramPosts.errorCode === 10 || instagramPosts.errorCode === 200
+      || /instagram_basic|pages_read_user_content|permission/i.test(instagramPosts.reason || "");
+    instagramReason = permissionRefusal
+      ? `Instagram account is linked, but reading its posts isn't available yet — the Instagram permission (instagram_basic) is missing on this Meta connection. Reconnect your Meta account and approve the Instagram permission when Meta asks, then try again. Facebook post boosting still works. (Meta said: ${instagramPosts.reason})`
+      : `Instagram account is linked, but reading its posts failed (${instagramPosts.reason}). This looks like a temporary Meta/fetch problem — try again shortly. Facebook post boosting still works.`;
+  } else if (!instagram?.accountId && instagramIdentity?.reason) {
+    instagramReason = instagramIdentity.reason;
+    if (instagramIdentity.status === "missing_scope" || instagramIdentity.status === "fetch_failed" || instagramIdentity.status === "ambiguous") {
+      instagramPostsStatus = instagramIdentity.status;
+    }
+  }
   return {
     facebookPosts: { status: facebook.status, items: facebook.value?.items || [], hasMore: facebook.value?.hasMore || false, reason: facebook.reason || null, productSearch: facebook.value?.productSearch || { searched: false, requestedProduct: productSearchName || null, matched: false, postsScanned: 0, pagesFetched: 0, reachedBound: false } },
-    instagramPosts: { status: instagramPosts.status, items: instagramPosts.value?.items || [], hasMore: instagramPosts.value?.hasMore || false, reason: instagramReason, productSearch: instagramPosts.value?.productSearch || { searched: false, requestedProduct: productSearchName || null, matched: false, postsScanned: 0, pagesFetched: 0, reachedBound: false } },
+    instagramPosts: { status: instagramPostsStatus, items: instagramPosts.value?.items || [], hasMore: instagramPosts.value?.hasMore || false, reason: instagramReason, productSearch: instagramPosts.value?.productSearch || { searched: false, requestedProduct: productSearchName || null, matched: false, postsScanned: 0, pagesFetched: 0, reachedBound: false } },
   };
 }
 
@@ -866,7 +898,7 @@ export async function gatherBusinessSnapshot(userId, { userMessage } = {}) {
       generatedAt: new Date().toISOString(),
       version: null,
       business,
-      metaAssets: { adAccounts: emptyList, defaultAdAccount: emptyDefault, pages: emptyList, defaultPage: emptyDefault, pixels: emptyList, defaultPixel: emptyDefault, catalogs: emptyList, defaultCatalog: emptyDefault, instagram: { status: "not_connected", account: null }, defaultInstagramId: null },
+      metaAssets: { adAccounts: emptyList, defaultAdAccount: emptyDefault, pages: emptyList, defaultPage: emptyDefault, pixels: emptyList, defaultPixel: emptyDefault, catalogs: emptyList, defaultCatalog: emptyDefault, instagram: { status: "not_connected", account: null, reason: "Meta is not connected, so no Instagram identity can be resolved. Connect/reconnect your Meta account first.", candidates: [] }, defaultInstagramId: null },
       metaHistory: { status: "not_connected", campaignCount: null, activeCampaigns: null, pausedCampaigns: null, ...EMPTY_METRICS, insightsCoverage: null, bestPerformingCampaigns: { status: "not_connected", items: [] } },
       recentContent: { facebookPosts: { status: "not_connected", items: [], reason: null }, instagramPosts: { status: "not_connected", items: [], reason: null } },
       metaConnected: false,
@@ -905,7 +937,7 @@ export async function gatherBusinessSnapshot(userId, { userMessage } = {}) {
       }
     }
   }
-  const recentContent = await gatherRecentContent(accessToken, metaAssets.defaultPage.id, metaAssets.instagram.account, business.sampleProducts, requestedProduct);
+  const recentContent = await gatherRecentContent(accessToken, metaAssets.defaultPage.id, metaAssets.instagram, business.sampleProducts, requestedProduct);
 
   const snapshot = {
     generatedAt: new Date().toISOString(),

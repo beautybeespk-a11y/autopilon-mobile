@@ -16,6 +16,13 @@ class AgentsScreen extends ConsumerWidget {
       appBar: AppBar(
         title: const Text('My Agents'),
         actions: [
+          IconButton(
+            tooltip: state.showArchived ? 'Hide archived' : 'Show archived',
+            onPressed: controller.toggleShowArchived,
+            icon: Icon(state.showArchived
+                ? Icons.unarchive_outlined
+                : Icons.archive_outlined),
+          ),
           TextButton.icon(
             onPressed: () => _notBuiltYet(context, 'Agent Library'),
             icon: const Icon(Icons.menu_book_outlined, size: 18),
@@ -138,6 +145,12 @@ class _AgentCard extends ConsumerWidget {
                         case 'clone':
                           controller.clone(agent.id);
                           break;
+                        case 'archive':
+                          _confirmArchive(context, controller, agent);
+                          break;
+                        case 'unarchive':
+                          controller.unarchive(agent.id);
+                          break;
                         case 'publish':
                           _showPublishDialog(context, ref, agent);
                           break;
@@ -150,6 +163,10 @@ class _AgentCard extends ConsumerWidget {
                       const PopupMenuItem(value: 'edit', child: Text('Edit')),
                       PopupMenuItem(value: 'toggle', child: Text(agent.status == 'active' ? 'Deactivate' : 'Activate')),
                       const PopupMenuItem(value: 'clone', child: Text('Clone')),
+                      if (agent.isOwner && !agent.isArchived)
+                        const PopupMenuItem(value: 'archive', child: Text('Archive')),
+                      if (agent.isOwner && agent.isArchived)
+                        const PopupMenuItem(value: 'unarchive', child: Text('Restore from archive')),
                       if (agent.isOwner) const PopupMenuItem(value: 'publish', child: Text('Publish to Marketplace')),
                       const PopupMenuItem(value: 'delete', child: Text('Delete')),
                     ],
@@ -166,6 +183,10 @@ class _AgentCard extends ConsumerWidget {
                 if (agent.scope != 'personal')
                   _tag(agent.scope == 'organization' ? 'Shared: org' : 'Shared: workspace',
                       Theme.of(context).colorScheme.primary),
+                if (agent.isArchived) _tag('Archived', Colors.grey),
+                if (agent.duplicateGroupSize > 1)
+                  _tag('Duplicate group of ${agent.duplicateGroupSize}',
+                      Theme.of(context).colorScheme.primary),
               ],
             ),
           ],
@@ -180,6 +201,27 @@ class _AgentCard extends ConsumerWidget {
         decoration: BoxDecoration(color: color.withOpacity(0.12), borderRadius: BorderRadius.circular(20)),
         child: Text(label, style: TextStyle(fontSize: 11, color: color)),
       );
+
+  void _confirmArchive(BuildContext context, AgentsController controller, Agent agent) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Archive agent?'),
+        content: Text(
+            '"${agent.name}" will be hidden from your agent lists. Nothing is deleted — you can restore it any time from Show archived.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              controller.archive(agent.id);
+            },
+            child: const Text('Archive'),
+          ),
+        ],
+      ),
+    );
+  }
 
   void _confirmDelete(BuildContext context, AgentsController controller, Agent agent) {
     showDialog(

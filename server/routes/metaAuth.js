@@ -39,9 +39,36 @@ router.get("/callback", requireAuth, async (req, res) => {
   delete req.session.metaOAuthState;
 
   try {
-    const { accessToken, expiresAt, scopes } = await exchangeCodeForToken(code);
-    saveConnection(req.session.userId, "meta_ads", { accessToken, expiresAt, scopes });
+    const { accessToken, expiresAt, scopes, requestedScopes, declinedScopes, missingScopes, permissionsVerified, permissionsError } = await exchangeCodeForToken(code);
+    // Preserve the existing meta blob (saved defaults: ad account / Page /
+    // Pixel / target cost / check-in push) — saveConnection replaces meta
+    // wholesale, so reconnecting must merge, never wipe the user's
+    // defaults. The granted/declined scope record rides alongside them:
+    // `scopes` (the column) holds GRANTED scopes only, and declined /
+    // missing permissions are stored explicitly so a declined Instagram
+    // permission is visible later instead of looking like a grant.
+    const existingMeta = JSON.parse(getConnection(req.session.userId, "meta_ads")?.meta || "{}");
+    saveConnection(req.session.userId, "meta_ads", {
+      accessToken, expiresAt, scopes,
+      meta: {
+        ...existingMeta,
+        oauthPermissions: {
+          requestedScopes, grantedScopes: scopes, declinedScopes, missingScopes,
+          permissionsVerified, permissionsError: permissionsError || null,
+          checkedAt: new Date().toISOString(),
+        },
+      },
+    });
     logActivity(db, req.session.userId, "integration_connected", "Connected Meta Ads");
+    if (!permissionsVerified) {
+      const warning = `Meta Ads connected, but Autopilon could not verify which permissions Meta granted (${permissionsError || "permissions check failed"}). If Instagram or ads features misbehave, reconnect and approve all permissions.`;
+      return res.redirect(`/app/integrations?meta_connected=1&meta_warning=${encodeURIComponent(warning)}`);
+    }
+    if (missingScopes?.length) {
+      const declinedNote = declinedScopes?.length ? ` Declined: ${declinedScopes.join(", ")}.` : "";
+      const warning = `Meta Ads connected, but these permissions were not granted: ${missingScopes.join(", ")}.${declinedNote} Features that need them (for example Instagram) will not work until you reconnect and approve all permissions.`;
+      return res.redirect(`/app/integrations?meta_connected=1&meta_warning=${encodeURIComponent(warning)}`);
+    }
     res.redirect("/app/integrations?meta_connected=1");
   } catch (err) {
     logActivity(db, req.session.userId, "integration_connection_failed", `Meta Ads connection failed: ${err.message}`, { req, result: "failure" });

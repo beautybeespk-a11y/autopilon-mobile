@@ -7,6 +7,10 @@ class Agent {
   final int version;
   final String scope; // "personal" | "organization" | "workspace"
   final bool isOwner;
+  final String? archivedAt; // non-null = archived (hidden unless requested)
+  final int duplicateGroupSize;
+
+  bool get isArchived => archivedAt != null;
 
   Agent({
     required this.id,
@@ -17,6 +21,8 @@ class Agent {
     required this.version,
     required this.scope,
     required this.isOwner,
+    this.archivedAt,
+    this.duplicateGroupSize = 1,
   });
 
   factory Agent.fromJson(Map<String, dynamic> json) => Agent(
@@ -28,6 +34,8 @@ class Agent {
         version: json['version'] ?? 1,
         scope: json['scope'] ?? 'personal',
         isOwner: json['isOwner'] ?? true,
+        archivedAt: json['archivedAt']?.toString(),
+        duplicateGroupSize: json['duplicateGroupSize'] ?? 1,
       );
 }
 

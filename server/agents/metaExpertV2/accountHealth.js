@@ -11,7 +11,8 @@
 // anything):
 //   1. Ad account status — active (1) vs disabled (2, usually past-due
 //      billing) vs unsettled balance (3) vs anything else.
-//   2. Token scopes — every scope the app requests (oauth.js SCOPES) is
+//   2. Token scopes — every scope the app requests (oauth.js
+//      getRequestedScopes(), incl. env-gated Instagram scopes) is
 //      actually granted on this token. A scope revoked in Business
 //      Settings, or a token issued before a scope was added, shows up
 //      here instead of as a cryptic (#200) at execute time.
@@ -42,7 +43,7 @@
 // quickly. The cache is module-level and in-memory only; clear it in
 // tests with clearAccountHealthCache().
 import { getAdAccount, getPageAccessToken, listPixels, listPermissions } from "../../integrations/meta/api.js";
-import { SCOPES } from "../../integrations/meta/oauth.js";
+import { getRequestedScopes } from "../../integrations/meta/oauth.js";
 import { logger } from "../../config/logger.js";
 
 const HEALTHY_TTL_MS = 5 * 60 * 1000;
@@ -97,7 +98,7 @@ export async function checkAccountHealth({ accessToken, adAccountId, pageId, pix
   try {
     const perms = await listPermissions(accessToken);
     const granted = new Set((perms?.data || []).filter((p) => p.status === "granted").map((p) => p.permission));
-    const missing = SCOPES.filter((s) => !granted.has(s));
+    const missing = getRequestedScopes().filter((s) => !granted.has(s));
     if (missing.length) {
       issues.push({
         field: "token_scopes",
