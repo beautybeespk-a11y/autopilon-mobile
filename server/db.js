@@ -433,6 +433,10 @@ if (!agentCols.includes("templateSyncedInstructions")) db.exec("ALTER TABLE agen
 if (!agentCols.includes("templateVersion")) db.exec("ALTER TABLE agents ADD COLUMN templateVersion TEXT");
 if (!agentCols.includes("templateUpdateDismissedVersion")) db.exec("ALTER TABLE agents ADD COLUMN templateUpdateDismissedVersion TEXT");
 if (!agentCols.includes("templateLastSyncAt")) db.exec("ALTER TABLE agents ADD COLUMN templateLastSyncAt TEXT");
+// Cleanup: owner-archived agents. NULL = not archived (every existing
+// agent). Archiving only hides an agent from lists/pickers — it never
+// deletes anything and is always reversible by the owner.
+if (!agentCols.includes("archivedAt")) db.exec("ALTER TABLE agents ADD COLUMN archivedAt TEXT");
 db.exec(`CREATE TABLE IF NOT EXISTS agent_template_sync_log (
   id TEXT PRIMARY KEY, agentId TEXT NOT NULL, userId TEXT, templateId TEXT,
   fromVersion TEXT, toVersion TEXT, action TEXT NOT NULL, createdAt TEXT NOT NULL
@@ -596,6 +600,16 @@ CREATE TABLE IF NOT EXISTS device_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_device_tokens_user ON device_tokens(userId);
 `);
+
+// Cleanup: approval notifications carry the confirmation they belong to
+// and when that approval window closes, so resolving/expiring the
+// confirmation can retire its notification instead of leaving a stale
+// unread "Action needs your approval" forever. NULL on every legacy row
+// and on non-approval notifications.
+const notificationCols = db.prepare("PRAGMA table_info(notifications)").all().map((c) => c.name);
+if (!notificationCols.includes("confirmationId")) db.exec("ALTER TABLE notifications ADD COLUMN confirmationId TEXT");
+if (!notificationCols.includes("expiresAt")) db.exec("ALTER TABLE notifications ADD COLUMN expiresAt TEXT");
+db.exec("CREATE INDEX IF NOT EXISTS idx_notifications_confirmation ON notifications(confirmationId)");
 
 // --- Phase 10: Billing, Subscriptions & Usage ---
 // Deliberate design boundary, consistent with every prior phase: billing is

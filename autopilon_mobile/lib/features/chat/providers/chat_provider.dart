@@ -20,6 +20,11 @@ class ChatState {
   final List<ChatMessage> messages;
   final bool sending;
   final String? providerError;
+  // Non-provider failures (e.g. a 404) — must not render under the
+  // "AI provider not configured" banner, same fix as Chat.jsx round 58.
+  final String? chatError;
+  // Old chat whose agent is gone: continuing as plain chat.
+  final String? agentNotice;
   final UploadedAttachment? attachment;
   final String? attachmentPreviewPath; // local picked-file path, for an instant thumbnail
   final bool attachUploading;
@@ -34,6 +39,8 @@ class ChatState {
     this.messages = const [],
     this.sending = false,
     this.providerError,
+    this.chatError,
+    this.agentNotice,
     this.attachment,
     this.attachmentPreviewPath,
     this.attachUploading = false,
@@ -51,6 +58,10 @@ class ChatState {
     bool? sending,
     String? providerError,
     bool clearProviderError = false,
+    String? chatError,
+    bool clearChatError = false,
+    String? agentNotice,
+    bool clearAgentNotice = false,
     UploadedAttachment? attachment,
     String? attachmentPreviewPath,
     bool clearAttachment = false,
@@ -68,6 +79,8 @@ class ChatState {
         messages: messages ?? this.messages,
         sending: sending ?? this.sending,
         providerError: clearProviderError ? null : (providerError ?? this.providerError),
+        chatError: clearChatError ? null : (chatError ?? this.chatError),
+        agentNotice: clearAgentNotice ? null : (agentNotice ?? this.agentNotice),
         attachment: clearAttachment ? null : (attachment ?? this.attachment),
         attachmentPreviewPath: clearAttachment ? null : (attachmentPreviewPath ?? this.attachmentPreviewPath),
         attachUploading: attachUploading ?? this.attachUploading,
@@ -92,7 +105,10 @@ class ChatController extends StateNotifier<ChatState> {
         agents: list,
         // Default to the user's first agent so tools are available out of
         // the box, rather than silently landing on plain-chat/no-tools.
-        agentId: (state.agentId == null || state.agentId!.isEmpty) && list.isNotEmpty ? list.first.id : state.agentId,
+        // Not when a conversation is already open: opening one adopts its
+        // agent (or plain for a dead/plain chat), and this late default
+        // must not override that.
+        agentId: state.activeConversationId == null && (state.agentId == null || state.agentId!.isEmpty) && list.isNotEmpty ? list.first.id : state.agentId,
       );
     }
   }
@@ -105,7 +121,10 @@ class ChatController extends StateNotifier<ChatState> {
     }
   }
 
-  void setAgentId(String? id) => state = state.copyWith(agentId: id ?? '');
+  void setAgentId(String? id) =>
+      state = state.copyWith(agentId: id ?? '', clearAgentNotice: true);
+
+  void clearAgentNotice() => state = state.copyWith(clearAgentNotice: true);
 
   /// Deep link from a push notification (e.g. the daily check-in):
   /// select the agent, start a fresh conversation, and send the prompt
@@ -117,7 +136,7 @@ class ChatController extends StateNotifier<ChatState> {
   }
 
   void newConversation() {
-    state = state.copyWith(clearActiveConversation: true, messages: [], clearAttachment: true, clearAttachError: true);
+    state = state.copyWith(clearActiveConversation: true, messages: [], clearAttachment: true, clearAttachError: true, clearAgentNotice: true, clearChatError: true, clearProviderError: true);
   }
 
   final _picker = ImagePicker();
@@ -143,11 +162,32 @@ class ChatController extends StateNotifier<ChatState> {
   void clearJustReplied() => state = state.copyWith(clearJustReplied: true);
 
   Future<void> openConversation(String id) async {
-    state = state.copyWith(activeConversationId: id, messages: []);
+    state = state.copyWith(activeConversationId: id, messages: [], clearAgentNotice: true);
     final repo = _ref.read(chatRepositoryProvider);
     final result = await repo.messages(id);
-    if (result.isSuccess) {
-      state = state.copyWith(messages: result.data ?? []);
+    if (result.isSuccess && result.data != null) {
+      // Adopt the conversation's agent only if it is still in the agents
+      // list (and server-available); an old chat whose agent is gone
+      // drops to plain chat with a notice instead of posting a dead id.
+      var agents = state.agents;
+      if (agents.isEmpty) {
+        final agentsResult = await repo.agents();
+        if (agentsResult.isSuccess) agents = agentsResult.data ?? [];
+      }
+      final convAgentId = result.data!.conversation?.agentId;
+      final available = result.data!.conversation?.agentAvailable ?? false;
+      if (convAgentId != null && convAgentId.isNotEmpty && available && agents.any((a) => a.id == convAgentId)) {
+        state = state.copyWith(messages: result.data!.messages, agents: agents, agentId: convAgentId, clearAgentNotice: true);
+      } else if (convAgentId != null && convAgentId.isNotEmpty) {
+        state = state.copyWith(
+          messages: result.data!.messages,
+          agents: agents,
+          agentId: '',
+          agentNotice: "That agent is no longer available, so you're continuing as plain chat without an agent. Pick another agent anytime to use its tools.",
+        );
+      } else {
+        state = state.copyWith(messages: result.data!.messages, agents: agents, agentId: '', clearAgentNotice: true);
+      }
     }
   }
 
@@ -169,6 +209,7 @@ class ChatController extends StateNotifier<ChatState> {
       messages: [...state.messages, userMessage],
       sending: true,
       clearProviderError: true,
+      clearChatError: true,
       clearAttachment: true,
       clearAttachError: true,
     );
@@ -187,16 +228,25 @@ class ChatController extends StateNotifier<ChatState> {
         activeConversationId: result.data!.conversationId,
         messages: [...state.messages, result.data!.assistantMessage],
         sending: false,
+        // Adopt exactly what the server resolved (fallback/rebind/plain).
+        agentId: result.data!.hasAgentId ? (result.data!.agentId ?? '') : state.agentId,
+        agentNotice: result.data!.agentNotice,
+        clearAgentNotice: result.data!.agentNotice == null,
         justRepliedMessageId: autoPlay ? result.data!.assistantMessage.id : null,
         clearJustReplied: !autoPlay,
       );
       await loadConversations();
     } else {
+      // Only a real 503 is a provider problem; anything else (e.g. a
+      // 404) gets the neutral banner, not the provider prefix.
       state = state.copyWith(
         sending: false,
         providerError: result.statusCode == 503
             ? (result.error ?? 'AI provider not configured')
-            : result.error,
+            : null,
+        clearProviderError: result.statusCode != 503,
+        chatError: result.statusCode == 503 ? null : (result.error ?? 'Something went wrong.'),
+        clearChatError: result.statusCode == 503,
       );
     }
   }

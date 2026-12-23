@@ -234,9 +234,11 @@ function metaRouter({
     // them, so every executor re-validation GET fell through to the
     // "Unmocked GET" catch-all.
     const pageFieldsMatch = path.match(/^\/(\d+(?:_\d+)?)$/);
-    if (pageFieldsMatch && u.searchParams.get("fields") === "instagram_business_account") {
-      const igId = igByPageId[pageFieldsMatch[1]];
-      return jsonResponse(igId ? { instagram_business_account: { id: igId } } : {});
+    if (pageFieldsMatch && (u.searchParams.get("fields") || "").startsWith("instagram_business_account")) {
+      const ig = igByPageId[pageFieldsMatch[1]];
+      // igByPageId values are an id string, or {id, username} when a test
+      // needs the real username identity resolution returns.
+      return jsonResponse(ig ? { instagram_business_account: typeof ig === "object" ? ig : { id: ig } } : {});
     }
     // getPageAccessToken's primary resolution — GET /{pageId}?fields=
     // access_token — mocked directly now, so this path is actually
@@ -9013,7 +9015,7 @@ async function run() {
     mockFetch(async (url) => {
       const u = new URL(url);
       const path = u.pathname.replace(/^\/v[\d.]+/, "");
-      if (path === "/page1" && u.searchParams.get("fields") === "instagram_business_account") return jsonResponse({});
+      if (path === "/page1" && (u.searchParams.get("fields") || "").startsWith("instagram_business_account")) return jsonResponse({});
       if (path.endsWith("/me/businesses")) {
         const offset = Number(u.searchParams.get("__page_offset") || "0");
         const page = businesses.slice(offset, offset + 2);
@@ -9030,14 +9032,14 @@ async function run() {
       return jsonResponse({ error: { message: `Unmocked GET path in test: ${path}` } }, 400);
     });
     try {
-      const igId = await meta.getInstagramAccountId("fake-token", "page1");
-      // The function deliberately takes the FIRST account of the first
-      // business that has any (same pre-existing ambiguity tradeoff its
-      // own header comment documents) — this proves pagination fetched
-      // the REAL first page's first id (ig1), not that it somehow found
-      // ig-target specifically; the point of this test is that biz1's
-      // real id set (all 4) was actually reachable, not truncated to 2.
-      assert.equal(igId, "ig1");
+      // Pagination must reach the REAL complete candidate set (all 4 ids,
+      // not truncated to the first page's 2) — and with 4 portfolio
+      // accounts and no Page-linked one, identity is explicitly
+      // AMBIGUOUS: no silent first match (the old ig1 behaviour).
+      const identity = await meta.resolveInstagramIdentity("fake-token", "page1");
+      assert.equal(identity.status, "ambiguous");
+      assert.deepEqual(identity.candidates.map((c) => c.id), ["ig1", "ig2", "ig3", "ig-target"]);
+      assert.equal(await meta.getInstagramAccountId("fake-token", "page1"), null);
     } finally {
       restoreFetch();
     }
@@ -14503,18 +14505,19 @@ async function run() {
     assert.equal(new Set(scopes).size, scopes.length, `OAuth scope list must not contain duplicates: ${scopes.join(",")}`);
   });
 
-  await check("[V2 pages_manage_ads scope] the read-only token diagnostic's REQUIRED_SCOPES includes pages_manage_ads, so a future token missing it is flagged", async () => {
+  await check("[V2 pages_manage_ads scope] the read-only token diagnostic derives REQUIRED_SCOPES from oauth.js getRequestedScopes (single source, incl. env-gated Instagram scopes)", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const { fileURLToPath } = await import("node:url");
     const scriptPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "debugMetaToken.js");
     const source = fs.readFileSync(scriptPath, "utf8");
-    const match = source.match(/const REQUIRED_SCOPES = \[([^\]]*)\]/);
-    assert.ok(match, "debugMetaToken.js must still declare REQUIRED_SCOPES as an array literal");
-    const required = match[1].split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+    assert.match(source, /const REQUIRED_SCOPES = getRequestedScopes\(\);/, "debugMetaToken.js must derive REQUIRED_SCOPES from getRequestedScopes(), never a drifting literal list");
+    const { getRequestedScopes } = await import("../integrations/meta/oauth.js");
     for (const scope of EXPECTED_META_SCOPES) {
-      assert.ok(required.includes(scope), `debugMetaToken.js REQUIRED_SCOPES must include ${scope}; got: ${required.join(",")}`);
+      assert.ok(getRequestedScopes({}).includes(scope), `requested scopes must include ${scope}`);
     }
+    assert.ok(!getRequestedScopes({}).includes("instagram_basic"), "instagram_basic must NOT be requested by default — an invalid scope breaks the whole reconnect");
+    assert.ok(getRequestedScopes({ META_INSTAGRAM_SCOPE_ENABLED: "true" }).includes("instagram_basic"));
   });
 
   // --- Round 58 (Phase 0 + Phase 1) --------------------------------------
@@ -15222,6 +15225,194 @@ async function run() {
       assert.ok(result.reportText.indexOf("Scale/pause check") < result.reportText.indexOf("Lower your cost per order"), "separated after scale/pause");
       const stored = db.prepare("SELECT COUNT(*) AS n FROM meta_v2_strategies WHERE userId = ?").get(userId);
       assert.equal(stored.n, 0, "check-in still stores nothing (PR #18)");
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  // --- Instagram identity + manual placements (integration) ----------------
+  await check("[IG creative] PRODUCT_IMAGE with a resolved Instagram identity sends instagram_user_id alongside page_id, resolves username, and manual placements reach Meta targeting", async () => {
+    const userId = makeUser(`v2-ig-product-creative-${stamp}@example.com`);
+    connectMeta(userId);
+    connectWooCommerce(userId);
+    const conversationId = `conv-${cryptoRandom()}`;
+    const writes = [];
+    mockFetch(scriptedFetch({
+      chatResponses: [],
+      metaOpts: {
+        adAccounts: [{ id: "act_1", name: "A", currency: "PKR" }], pages: [{ id: "111", name: "P" }],
+        pixels: [{ id: "px1", name: "Pixel" }],
+        igByPageId: { "111": { id: "ig_acct_1", username: "beautybeespk" } },
+        writes,
+      },
+    }));
+    try {
+      const built = await buildStrategy({
+        userId, conversationId, accessToken: `fake-meta-token-${userId}`,
+        strategy: baseStrategy({
+          budget_daily: 500,
+          placements: "MANUAL", manual_placements: ["FACEBOOK_FEED", "INSTAGRAM_REELS"],
+          creative_strategy: { source: "PRODUCT_IMAGE", description: "Product image ad featuring the Vitamin C Serum" },
+        }),
+        userMessage: "I want more sales on my website, Facebook feed and Instagram reels only",
+      });
+      assert.equal(built.ok, true, JSON.stringify(built.unresolved));
+      assert.equal(built.resolved.instagramId, "ig_acct_1", "identity resolves whenever the Page resolves, even without an instagram_identity reference");
+      assert.match(built.recommendationText, /Instagram: @beautybeespk/, "the real username reaches the text the user approves");
+
+      const executed = await executeStrategy({ userId, conversationId, accessToken: `fake-meta-token-${userId}`, strategyId: built.strategyId, userMessage: "approve" });
+      assert.equal(executed.creativeAttached, true, JSON.stringify(executed));
+      const adSetWrite = writes.find((w) => w.path.endsWith("/adsets"));
+      assert.deepEqual(adSetWrite.body.targeting.publisher_platforms, ["facebook", "instagram"]);
+      assert.deepEqual(adSetWrite.body.targeting.facebook_positions, ["feed"]);
+      assert.deepEqual(adSetWrite.body.targeting.instagram_positions, ["reels"]);
+      const creativeWrite = writes.find((w) => w.path.endsWith("/adcreatives"));
+      assert.equal(creativeWrite.body.object_story_spec.page_id, "111");
+      assert.equal(creativeWrite.body.object_story_spec.instagram_user_id, "ig_acct_1", "instagram_user_id must ride alongside page_id (read-back verification in the executor confirms Meta stored it)");
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  await check("[IG creative] CAROUSEL creative sends instagram_user_id alongside page_id; Instagram-only placements execute with identity", async () => {
+    const userId = makeUser(`v2-ig-carousel-creative-${stamp}@example.com`);
+    connectMeta(userId);
+    connectWooCommerce(userId);
+    const conversationId = `conv-${cryptoRandom()}`;
+    const writes = [];
+    const carouselProducts = Array.from({ length: 3 }, (_, i) => ({
+      id: i + 1, name: `Product ${i + 1}`, price: `${1000 + i * 100}`, categories: [{ name: "Skincare" }],
+      images: [{ src: `https://store.example.com/wp-content/uploads/product-${i + 1}.jpg` }],
+      permalink: `https://store.example.com/product/product-${i + 1}/`,
+      short_description: `Description for product ${i + 1}.`,
+    }));
+    mockFetch(scriptedFetch({
+      chatResponses: [], wcProducts: carouselProducts,
+      metaOpts: {
+        adAccounts: [{ id: "act_1", name: "A", currency: "PKR" }], pages: [{ id: "111", name: "P" }],
+        pixels: [{ id: "px1", name: "Pixel" }], igByPageId: { "111": "ig_acct_1" }, writes,
+      },
+    }));
+    try {
+      const built = await buildStrategy({
+        userId, conversationId, accessToken: `fake-meta-token-${userId}`,
+        strategy: baseStrategy({
+          budget_daily: 500, placements: "MANUAL", manual_placements: ["INSTAGRAM_STREAM", "INSTAGRAM_REELS"],
+          creative_strategy: { source: "PRODUCT_IMAGE", description: "Carousel of 3 real products.", layout: "CAROUSEL" },
+        }),
+        userMessage: "run a carousel ad for my products on Instagram only",
+      });
+      assert.equal(built.ok, true, JSON.stringify(built.unresolved));
+      const executed = await executeStrategy({ userId, conversationId, accessToken: `fake-meta-token-${userId}`, strategyId: built.strategyId, userMessage: "approve" });
+      assert.equal(executed.creativeAttached, true, JSON.stringify(executed));
+      const adSetWrite = writes.find((w) => w.path.endsWith("/adsets"));
+      assert.deepEqual(adSetWrite.body.targeting.publisher_platforms, ["instagram"]);
+      assert.deepEqual(adSetWrite.body.targeting.instagram_positions, ["stream", "reels"]);
+      const creativeWrite = writes.find((w) => w.path.endsWith("/adcreatives"));
+      assert.equal(creativeWrite.body.object_story_spec.page_id, "111");
+      assert.equal(creativeWrite.body.object_story_spec.instagram_user_id, "ig_acct_1");
+      assert.equal(creativeWrite.body.object_story_spec.link_data.child_attachments.length, 3);
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  await check("[placements] Instagram-only without a resolved identity is refused at build time; unknown placements are refused by name", async () => {
+    const userId = makeUser(`v2-ig-only-no-identity-${stamp}@example.com`);
+    connectMeta(userId);
+    connectWooCommerce(userId);
+    const conversationId = `conv-${cryptoRandom()}`;
+    mockFetch(scriptedFetch({
+      chatResponses: [],
+      metaOpts: { adAccounts: [{ id: "act_1", name: "A", currency: "PKR" }], pages: [{ id: "111", name: "P" }], pixels: [{ id: "px1", name: "Pixel" }] },
+    }));
+    try {
+      const built = await buildStrategy({
+        userId, conversationId, accessToken: `fake-meta-token-${userId}`,
+        strategy: baseStrategy({ budget_daily: 500, placements: "MANUAL", manual_placements: ["INSTAGRAM_REELS"] }),
+        userMessage: "Instagram reels only please",
+      });
+      assert.equal(built.ok, false, "IG-only with no identity must not build");
+      assert.match(JSON.stringify(built.unresolved), /Instagram-only/);
+
+      const unknown = await buildStrategy({
+        userId, conversationId: `conv-${cryptoRandom()}`, accessToken: `fake-meta-token-${userId}`,
+        strategy: baseStrategy({ budget_daily: 500, placements: "MANUAL", manual_placements: ["TIKTOK_FEED"] }),
+        userMessage: "TikTok feed please",
+      });
+      assert.equal(unknown.ok, false);
+      assert.match(JSON.stringify(unknown.unresolved), /TIKTOK_FEED/);
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  await check("[placements] explicit_action MANUAL placements reach the ad set targeting (not silent Advantage+)", async () => {
+    const userId = makeUser(`v2-explicit-manual-placements-${stamp}@example.com`);
+    connectMeta(userId);
+    const conversationId = `conv-${cryptoRandom()}`;
+    const writes = [];
+    mockFetch(scriptedFetch({
+      chatResponses: [],
+      metaOpts: {
+        adAccounts: [{ id: "act_1", name: "A", currency: "PKR" }], pages: [{ id: "111", name: "P" }],
+        igByPageId: { "111": "ig_acct_1" },
+        posts: [{ id: "111_999", message: "New arrivals!", created_time: "2026-01-01T00:00:00Z", permalink_url: "https://facebook.com/111/posts/999" }],
+        writes,
+      },
+    }));
+    try {
+      const strategy = {
+        mode: "explicit_action", business_goal: "boost my latest Facebook post", action_type: "BOOST_FACEBOOK_POST",
+        content_selector: { position: 1 }, budget_daily: 600, budget_basis: "USER_PROVIDED", campaign_status: "PAUSED",
+        placements: "MANUAL", manual_placements: ["FACEBOOK_FEED", "INSTAGRAM_STORY"],
+        reasoning_summary: "Boosting the most recent organic post on Facebook feed and Instagram stories.",
+        evidence_used: ["Most recent Facebook Page post"], assumptions: [], unresolved_questions: [], approval_required: true,
+        facebook_page: { ref: "default_facebook_page" }, ad_account: { ref: "default_ad_account" },
+      };
+      const built = await buildStrategy({ userId, conversationId, accessToken: `fake-meta-token-${userId}`, strategy, userMessage: "boost my latest Facebook post — New arrivals! Budget 600/day, Facebook feed and Instagram stories only." });
+      assert.equal(built.ok, true, JSON.stringify(built.unresolved));
+      const executed = await executeStrategy({ userId, conversationId, accessToken: `fake-meta-token-${userId}`, strategyId: built.strategyId, userMessage: "approve" });
+      assert.equal(executed.status, "PAUSED");
+      const adSetWrite = writes.find((w) => w.path.endsWith("/adsets"));
+      assert.deepEqual(adSetWrite.body.targeting.publisher_platforms, ["facebook", "instagram"]);
+      assert.deepEqual(adSetWrite.body.targeting.facebook_positions, ["feed"]);
+      assert.deepEqual(adSetWrite.body.targeting.instagram_positions, ["story"]);
+      assert.equal(adSetWrite.body.targeting.targeting_automation.advantage_audience, 0);
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  await check("[IG snapshot] missing-scope, not-linked, and fetch-error Instagram states carry distinct plain reasons", async () => {
+    const userId = makeUser(`v2-ig-snapshot-reasons-${stamp}@example.com`);
+    connectMeta(userId);
+    // Linked identity, media read refused on permission grounds.
+    mockFetch(scriptedFetch({
+      chatResponses: [],
+      metaOpts: { adAccounts: [{ id: "act_1", name: "A" }], pages: [{ id: "111", name: "P" }], pixels: [{ id: "px1", name: "Pixel" }], igByPageId: { "111": { id: "ig_acct_1", username: "beautybeespk" } }, igPostsError: true },
+    }));
+    try {
+      const snapshot = await gatherBusinessSnapshot(userId);
+      assert.equal(snapshot.metaAssets.instagram.status, "exists");
+      assert.equal(snapshot.metaAssets.instagram.account.username, "beautybeespk");
+      assert.equal(snapshot.recentContent.instagramPosts.status, "fetch_failed");
+      assert.match(snapshot.recentContent.instagramPosts.reason, /instagram_basic.*missing|missing.*instagram_basic/i);
+      assert.match(snapshot.recentContent.instagramPosts.reason, /Reconnect your Meta account and approve the Instagram permission/i);
+    } finally {
+      restoreFetch();
+    }
+    // No Instagram linked anywhere.
+    mockFetch(scriptedFetch({
+      chatResponses: [],
+      metaOpts: { adAccounts: [{ id: "act_1", name: "A" }], pages: [{ id: "111", name: "P" }], pixels: [{ id: "px1", name: "Pixel" }] },
+    }));
+    try {
+      const snapshot = await gatherBusinessSnapshot(userId);
+      assert.equal(snapshot.metaAssets.instagram.status, "none_available");
+      assert.match(snapshot.metaAssets.instagram.reason, /No Instagram Business Account is linked/i);
+      assert.match(snapshot.recentContent.instagramPosts.reason, /No Instagram Business Account is linked/i);
+      assert.doesNotMatch(snapshot.recentContent.instagramPosts.reason, /Reconnect/i, "not-linked must not be misreported as a reconnect problem");
     } finally {
       restoreFetch();
     }

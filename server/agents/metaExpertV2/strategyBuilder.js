@@ -453,6 +453,7 @@ function formatRecommendation(strategy, names, resolved, creative, opts = {}) {
     `Destination URL: ${strategy.destination_url || "(not set)"}`,
   );
   if (names.instagramUsername) lines.push(`Instagram: @${names.instagramUsername}`);
+  else if (resolved?.instagramId) lines.push(`Instagram: connected (id ${resolved.instagramId})`);
   lines.push(`Status: Paused (won't spend until you approve)`);
   lines.push(``, `Why:`, stripMarkdownForDisplay(strategy.reasoning_summary));
   if (strategy.assumptions?.length) {

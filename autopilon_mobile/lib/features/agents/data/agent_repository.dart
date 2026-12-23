@@ -5,9 +5,22 @@ class AgentRepository {
   AgentRepository(this._api);
   final ApiClient _api;
 
-  Future<ApiResult<List<Agent>>> list() => _api.get<List<Agent>>(
-        '/agents',
+  Future<ApiResult<List<Agent>>> list({bool includeArchived = false}) =>
+      _api.get<List<Agent>>(
+        includeArchived ? '/agents?archived=true' : '/agents',
         parse: (data) => (data as List).map((a) => Agent.fromJson(a)).toList(),
+      );
+
+  Future<ApiResult<void>> archive(String id) => _api.post<void>(
+        '/agents/$id/archive',
+        body: const {},
+        parse: (_) {},
+      );
+
+  Future<ApiResult<void>> unarchive(String id) => _api.post<void>(
+        '/agents/$id/unarchive',
+        body: const {},
+        parse: (_) {},
       );
 
   Future<ApiResult<void>> delete(String id) => _api.delete('/agents/$id');

@@ -37,24 +37,38 @@ export function canManageAgent(userId, agent) {
 
 // Every agent the user can currently use: their own personal agents, plus
 // any organization/workspace agents they have membership access to.
-export function listAccessibleAgents(userId) {
-  const personal = db.prepare("SELECT * FROM agents WHERE userId = ? AND orgId IS NULL ORDER BY updatedAt DESC").all(userId);
+// Archived agents are excluded by default — archiving is how an owner
+// tidies duplicates/old agents out of every list and picker without
+// deleting them. Pass { includeArchived: true } only for the explicit
+// "show archived" view, where the owner can restore them.
+export function listAccessibleAgents(userId, { includeArchived = false } = {}) {
+  // Default: own personal, non-archived. includeArchived: ALL of the
+  // user's own agents (even org-scoped ones they archived, so they can
+  // restore them) — de-dupe below absorbs overlap with the org queries.
+  const personal = includeArchived
+    ? db.prepare("SELECT * FROM agents WHERE userId = ? ORDER BY updatedAt DESC").all(userId)
+    : db.prepare("SELECT * FROM agents WHERE userId = ? AND orgId IS NULL AND archivedAt IS NULL ORDER BY updatedAt DESC").all(userId);
   const orgIds = db.prepare("SELECT orgId FROM organization_members WHERE userId = ? AND status = 'active'").all(userId).map((r) => r.orgId);
   if (!orgIds.length) return personal;
   const placeholders = orgIds.map(() => "?").join(",");
+  // Shared (org/workspace) archived agents stay hidden even in the
+  // includeArchived view — that view exists so an OWNER can restore
+  // their own agents, not to surface other people's archived ones.
+  // (The owner's own archived agents, org-scoped or not, still show
+  // via the personal query above so they can restore them.)
   const orgWide = db.prepare(
-    `SELECT * FROM agents WHERE orgId IN (${placeholders}) AND workspaceId IS NULL ORDER BY updatedAt DESC`
+    `SELECT * FROM agents WHERE orgId IN (${placeholders}) AND workspaceId IS NULL AND archivedAt IS NULL ORDER BY updatedAt DESC`
   ).all(...orgIds);
   const workspaceIds = db.prepare("SELECT workspaceId FROM workspace_members WHERE userId = ?").all(userId).map((r) => r.workspaceId);
   const workspaceScoped = workspaceIds.length
-    ? db.prepare(`SELECT * FROM agents WHERE workspaceId IN (${workspaceIds.map(() => "?").join(",")})`).all(...workspaceIds)
+    ? db.prepare(`SELECT * FROM agents WHERE workspaceId IN (${workspaceIds.map(() => "?").join(",")}) AND archivedAt IS NULL`).all(...workspaceIds)
     : [];
   // De-dupe (an agent could theoretically show up via both org and personal ownership checks if the user is also its creator).
   const seen = new Set();
   return [...personal, ...orgWide, ...workspaceScoped].filter((a) => (seen.has(a.id) ? false : (seen.add(a.id), true)));
 }
 
-function loadAgentWithSkills(agentId) {
+export function loadAgentWithSkills(agentId) {
   const agent = db.prepare("SELECT * FROM agents WHERE id = ?").get(agentId);
   if (!agent) return null;
   const skills = db.prepare("SELECT s.* FROM skills s JOIN agent_skills a ON a.skillId = s.id WHERE a.agentId = ?").all(agentId);
@@ -215,8 +229,56 @@ export function setAgentStatus(userId, agentId, status) {
 export function deleteAgent(userId, agentId) {
   const agent = db.prepare("SELECT * FROM agents WHERE id = ?").get(agentId);
   if (!agent || !canManageAgent(userId, agent)) throw new Error("Agent not found.");
-  db.prepare("DELETE FROM agents WHERE id = ?").run(agentId);
+  // Conversations keep their history but lose the agent: null the binding
+  // in the same transaction, so no chat is left pointing at a deleted
+  // agent id (which used to 404 every later turn in that old chat). The
+  // resolver's plain-chat fallback covers bindings orphaned before this.
+  const deleteTx = db.transaction(() => {
+    db.prepare("UPDATE conversations SET agentId = NULL WHERE agentId = ?").run(agentId);
+    db.prepare("DELETE FROM agents WHERE id = ?").run(agentId);
+  });
+  deleteTx();
   return { deleted: true };
+}
+
+// Archive/restore — OWNER ONLY, deliberately stricter than canManageAgent
+// (an org admin who can edit a shared agent still cannot archive someone
+// else's agent out of their lists). Archiving never deletes anything:
+// conversations, versions and skills all stay, the agent simply leaves
+// lists/pickers until the owner restores it. Both directions are
+// idempotent — archiving an archived agent keeps its original archivedAt.
+export function archiveAgent(userId, agentId) {
+  const agent = db.prepare("SELECT * FROM agents WHERE id = ?").get(agentId);
+  if (!agent || agent.userId !== userId) throw new Error("Agent not found.");
+  if (!agent.archivedAt) {
+    db.prepare("UPDATE agents SET archivedAt = ?, updatedAt = ? WHERE id = ?").run(now(), now(), agentId);
+  }
+  return loadAgentWithSkills(agentId);
+}
+
+export function unarchiveAgent(userId, agentId) {
+  const agent = db.prepare("SELECT * FROM agents WHERE id = ?").get(agentId);
+  if (!agent || agent.userId !== userId) throw new Error("Agent not found.");
+  if (agent.archivedAt) {
+    db.prepare("UPDATE agents SET archivedAt = NULL, updatedAt = ? WHERE id = ?").run(now(), agentId);
+  }
+  return loadAgentWithSkills(agentId);
+}
+
+// Annotates each agent with how many agents in the SAME list look like
+// duplicates of it — same owner and same template (installed twice), or
+// same owner and same name for hand-built agents. Purely informational:
+// nothing is auto-archived or deleted, the UI just badges the group so
+// the owner can decide which copy to archive. Counted within the list
+// being returned, so the default (non-archived) view only counts copies
+// the owner can actually see there.
+export function annotateDuplicateGroupSizes(agents) {
+  const keyOf = (a) => a.templateId
+    ? `template:${a.userId}:${a.templateId}`
+    : `name:${a.userId}:${String(a.name || "").trim().toLowerCase()}`;
+  const sizes = new Map();
+  for (const a of agents) sizes.set(keyOf(a), (sizes.get(keyOf(a)) || 0) + 1);
+  return agents.map((a) => ({ ...a, duplicateGroupSize: sizes.get(keyOf(a)) || 1 }));
 }
 
 export function getVersionHistory(userId, agentId) {

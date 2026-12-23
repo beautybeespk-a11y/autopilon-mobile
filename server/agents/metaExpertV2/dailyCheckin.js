@@ -61,6 +61,7 @@ import {
 import { logger } from "../../config/logger.js";
 import { getTargetCostPerOrder, gatherScalePauseVerdicts, renderScalePauseLines } from "./scalePauseRules.js";
 import { buildLowerCostSection } from "./costLowering.js";
+import { listExecutedCampaignIds } from "./strategyStore.js";
 
 const MAX_SCAN_SLICES = 13; // ~91 days back — same bound as the 90-day activity probe in performanceBreakdown.js
 const ZERO_CONVERSION_CLICKS_THRESHOLD = 50; // same sample-size rule as performanceBreakdown.js 3B: zero purchases across 50 real clicks is a pattern worth naming, not bad luck
@@ -75,6 +76,60 @@ function formatMoney(amount, currency) {
 function formatNumber(n) {
   if (n == null) return null;
   return Number(n).toLocaleString("en-US");
+}
+
+// Paused leftovers: earlier V2 executions (and retries around them)
+// could leave extra PAUSED campaigns with the exact auto-generated name
+// "Website Purchases — OUTCOME_SALES" (campaignNameForStrategy for the
+// common sales goal) sitting in the account. The check-in names them so
+// the owner can review/delete them in Meta Ads Manager — it NEVER
+// deletes or changes anything itself. Identification is deliberately
+// narrow, all four conditions required:
+//   * status PAUSED, and
+//   * the exact auto-generated name (a campaign the owner named
+//     themselves is never flagged), and
+//   * no activity in the periods the check-in actually checked, and
+//   * not a campaign an executed strategy here created (that one is a
+//     real campaign awaiting resume, not a leftover).
+// Pure: callers pass the activity/executed id sets in.
+export const PAUSED_LEFTOVER_CAMPAIGN_NAME = "Website Purchases — OUTCOME_SALES";
+
+export function identifyPausedLeftovers(campaigns, { activityCampaignIds = [], executedCampaignIds = [] } = {}) {
+  const activity = new Set([...activityCampaignIds].map(String));
+  const executed = new Set([...executedCampaignIds].map(String));
+  return (campaigns || [])
+    .filter((c) => c
+      && c.status === "PAUSED"
+      && c.name === PAUSED_LEFTOVER_CAMPAIGN_NAME
+      && !activity.has(String(c.id))
+      && !executed.has(String(c.id)))
+    .map((c) => ({
+      id: String(c.id),
+      name: c.name,
+      status: c.status,
+      objective: c.objective || null,
+      createdTime: c.created_time || c.createdTime || null,
+    }))
+    .sort((a, b) => String(a.createdTime || "").localeCompare(String(b.createdTime || "")));
+}
+
+function renderPausedLeftoverLines(leftovers) {
+  if (!leftovers?.length) return [];
+  const shown = leftovers.slice(0, 5);
+  const lines = [
+    "",
+    `Paused leftovers to review (not deleted): I found ${leftovers.length} paused campaign${leftovers.length === 1 ? "" : "s"} named "${PAUSED_LEFTOVER_CAMPAIGN_NAME}" with no activity in the periods checked above, and no executed campaign here matching ${leftovers.length === 1 ? "it" : "them"}. ${leftovers.length === 1 ? "It may be an old leftover" : "They may be old leftovers"} from earlier campaign creation. I have not deleted or changed anything — please review ${leftovers.length === 1 ? "it" : "them"} in Meta Ads Manager and delete only if you are sure ${leftovers.length === 1 ? "it is" : "they are"} not needed:`,
+  ];
+  for (const c of shown) {
+    const created = c.createdTime && /^\d{4}-\d{2}-\d{2}/.test(c.createdTime)
+      ? `, created ${formatYmdHuman(c.createdTime.slice(0, 10))}`
+      : "";
+    lines.push(`- Campaign ID ${c.id}${created}, paused.`);
+  }
+  if (leftovers.length > shown.length) {
+    lines.push(`- And ${leftovers.length - shown.length} more with the same name.`);
+  }
+  return lines;
 }
 
 // One ad-set insights row (Meta's own shape, purchases/revenue already
@@ -369,6 +424,12 @@ export function renderDailyCheckinReport(checkin) {
   if (checkin.lowerCostLines?.length) {
     lines.push("", ...checkin.lowerCostLines);
   }
+  // Paused leftovers — account-wide reports only (a campaign-scoped
+  // report must not wander into account cleanup), capped at 5 named
+  // campaigns, honest that nothing was deleted.
+  if (!checkin.scope || checkin.scope.type === "account_wide") {
+    lines.push(...renderPausedLeftoverLines(checkin.pausedLeftovers));
+  }
   return lines.join("\n");
 }
 
@@ -540,6 +601,30 @@ export async function gatherDailyCheckin(accessToken, { userId, campaignName, pe
       logger.warn("meta_expert_v2.daily_checkin.scale_pause_open", { error: String(err?.message || err) });
       checkin.scalePauseLines = [];
   checkin.lowerCostLines = [];
+    }
+  }
+  // Paused leftovers (account-wide only). Activity ids come from the
+  // periods this report actually fetched — an ad set only counts as
+  // activity with real spend or orders, same rule as summarizePeriod.
+  // Fail-open: any error here omits the section, never blocks the report.
+  checkin.pausedLeftovers = [];
+  if (!campaignName) {
+    try {
+      const activityCampaignIds = new Set();
+      for (const periodSummary of [today, yesterday, main, prior, recentActivity]) {
+        for (const e of periodSummary?.adSets || []) {
+          if (e.campaignId && (e.totals.spend > 0 || e.totals.purchases > 0)) {
+            activityCampaignIds.add(String(e.campaignId));
+          }
+        }
+      }
+      checkin.pausedLeftovers = identifyPausedLeftovers(campaigns, {
+        activityCampaignIds,
+        executedCampaignIds: listExecutedCampaignIds(userId),
+      });
+    } catch (err) {
+      logger.warn("meta_expert_v2.daily_checkin.paused_leftovers_open", { error: String(err?.message || err) });
+      checkin.pausedLeftovers = [];
     }
   }
   checkin.reportText = renderDailyCheckinReport(checkin);

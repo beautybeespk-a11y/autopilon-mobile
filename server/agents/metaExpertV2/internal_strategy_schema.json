@@ -45,7 +45,11 @@
       "enum": ["BROAD_WITH_TEST", "INTEREST_BASED", "LOOKALIKE_AUDIENCE", "RETARGETING", "ADVANTAGE_PLUS_AUDIENCE"]
     },
     "placements": { "type": "string", "enum": ["ADVANTAGE_PLUS", "MANUAL"] },
-    "manual_placements": { "type": "array", "items": { "type": "string" } },
+    "manual_placements": {
+      "type": "array",
+      "description": "Required (non-empty) when placements is MANUAL. Typed placement values only — mapped onto Meta publisher_platforms + facebook_positions/instagram_positions at execution. FACEBOOK/INSTAGRAM alone mean that whole platform. Instagram-only placements require a resolved Instagram identity.",
+      "items": { "type": "string", "enum": ["FACEBOOK", "FACEBOOK_FEED", "FACEBOOK_STORY", "FACEBOOK_REELS", "FACEBOOK_MARKETPLACE", "FACEBOOK_SEARCH", "FACEBOOK_VIDEO_FEEDS", "FACEBOOK_INSTREAM_VIDEO", "FACEBOOK_RIGHT_HAND_COLUMN", "FACEBOOK_PROFILE_FEED", "INSTAGRAM", "INSTAGRAM_STREAM", "INSTAGRAM_STORY", "INSTAGRAM_REELS", "INSTAGRAM_EXPLORE", "INSTAGRAM_EXPLORE_HOME", "INSTAGRAM_PROFILE_FEED", "INSTAGRAM_PROFILE_REELS", "INSTAGRAM_SEARCH"] }
+    },
     "creative_strategy": {
       "type": "object",
       "required": ["source", "description"],

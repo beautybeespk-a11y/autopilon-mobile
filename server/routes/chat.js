@@ -4,7 +4,7 @@ import { requireAuth, cryptoRandom, logActivity } from "../middleware.js";
 import { providerStatus, listProviderOptions } from "../ai/provider.js";
 import { handleIncomingMessage } from "../orchestrator/conversationService.js";
 import { aiRateLimit, aiConcurrencyLimit } from "../orchestrator/rateLimiter.js";
-import { resolveMessageAgentId } from "../orchestrator/chatAgentResolution.js";
+import { resolveMessageAgentId, isAgentAvailable } from "../orchestrator/chatAgentResolution.js";
 import { renameConversation, deleteConversation } from "../orchestrator/conversationAdmin.js";
 
 const router = Router();
@@ -15,12 +15,15 @@ const aiConcurrency = aiConcurrencyLimit();
 router.get("/provider-status", (req, res) => res.json(providerStatus()));
 router.get("/provider-options", (req, res) => res.json(listProviderOptions()));
 
-// List conversations for the signed-in user
+// List conversations for the signed-in user. Each row carries
+// agentAvailable (boolean only — never the agent's name) so clients can
+// tell an old chat whose agent was deleted / is no longer accessible
+// apart from a plain chat, without learning anything about that agent.
 router.get("/conversations", (req, res) => {
   const rows = db.prepare(
     "SELECT id, title, agentId, createdAt, updatedAt FROM conversations WHERE userId = ? ORDER BY updatedAt DESC"
   ).all(req.session.userId);
-  res.json(rows);
+  res.json(rows.map((row) => ({ ...row, agentAvailable: isAgentAvailable(req.session.userId, row.agentId) })));
 });
 
 // Rename a conversation from the chat-history sidebar.
@@ -45,7 +48,13 @@ router.get("/conversations/:id/messages", (req, res) => {
   if (!conv) return res.status(404).json({ error: "Conversation not found" });
   const msgs = db.prepare("SELECT id, role, content, createdAt, meta FROM messages WHERE conversationId = ? ORDER BY createdAt ASC").all(conv.id);
   const parsed = msgs.map((m) => ({ ...m, meta: m.meta ? JSON.parse(m.meta) : null }));
-  res.json({ conversation: conv, messages: parsed });
+  // agentAvailable lets the client adopt the conversation's agent only
+  // when it is still usable, and drop to plain chat + a notice for an old
+  // chat whose agent is gone — boolean only, no agent name is exposed.
+  res.json({
+    conversation: { ...conv, agentAvailable: isAgentAvailable(req.session.userId, conv.agentId) },
+    messages: parsed,
+  });
 });
 
 // Send a message. Creates a conversation if none supplied.
@@ -81,12 +90,27 @@ router.post("/message", aiLimiter, aiConcurrency, async (req, res) => {
   // conversation the user owns, it falls back to that conversation's own
   // stored agentId instead of failing the whole turn with "Agent not
   // found". The fallback is logged so a stale selection is still visible.
+  //
+  // Old chats: resolve whenever a conversationId is present, even with no
+  // posted agentId — an old chat whose stored agent was deleted or became
+  // inaccessible resolves to plain chat with a notice (instead of 404ing
+  // forever), a valid posted agent that differs rebinds the conversation,
+  // and the dead binding is cleared (persisted null) so the next open is
+  // clean. The response always carries the effective agentId +
+  // agentNotice so clients adopt exactly what the server used.
   let effectiveAgentId = agentId || null;
-  if (agentId) {
+  let agentNotice = null;
+  let rebindConversation = false;
+  if (agentId || conversationId) {
     const resolved = resolveMessageAgentId({ userId, agentId, conversationId });
     if (resolved.error) return res.status(404).json({ error: resolved.error });
     effectiveAgentId = resolved.agentId;
-    if (resolved.fellBack) console.warn("[chat/message] posted agentId stale — fell back to the conversation's agent", { userId, postedAgentId: agentId, conversationId, agentId: effectiveAgentId });
+    agentNotice = resolved.notice || null;
+    // Persist a rebind to a newly picked valid agent, or a null clearing
+    // a dead/inaccessible stored agent. A plain message in a healthy
+    // agent chat (no flags) leaves the stored binding untouched.
+    rebindConversation = Boolean(resolved.rebind || resolved.agentUnavailable);
+    if (resolved.fellBack) console.warn("[chat/message] posted agentId stale/unavailable — fell back", { userId, postedAgentId: agentId || null, conversationId, agentId: effectiveAgentId, agentUnavailable: Boolean(resolved.agentUnavailable) });
   }
 
   let convId = conversationId;
@@ -99,6 +123,13 @@ router.post("/message", aiLimiter, aiConcurrency, async (req, res) => {
   } else {
     const owns = db.prepare("SELECT id FROM conversations WHERE id = ? AND userId = ?").get(convId, userId);
     if (!owns) return res.status(404).json({ error: "Conversation not found" });
+    // Only after ownership is proven: persist the rebind / cleared null.
+    // A foreign conversation never gets its binding touched (it 404s
+    // above, and the resolver never falls back for one either).
+    if (rebindConversation) {
+      db.prepare("UPDATE conversations SET agentId = ? WHERE id = ? AND userId = ?")
+        .run(effectiveAgentId, convId, userId);
+    }
   }
 
   try {
@@ -109,15 +140,18 @@ router.post("/message", aiLimiter, aiConcurrency, async (req, res) => {
       attachmentImageId: hasAttachment ? attachmentImageId : null,
       attachmentFileId: hasAttachment ? attachmentFileId : null,
     });
-    res.json({ conversationId: convId, reply, trace, toolResults, confirmation, assistantMessageId });
+    res.json({ conversationId: convId, reply, trace, toolResults, confirmation, assistantMessageId, agentId: effectiveAgentId, agentNotice });
   } catch (err) {
     // Logged so the real cause is visible in the server terminal — the
     // client only ever sees a generic "AI provider returned an error."
+    // agentId/agentNotice ride along on errors too: a rebind/clear was
+    // already persisted above, so the client should adopt it even when
+    // the provider then fails the turn.
     console.error("[chat/message] error:", err);
     if (err.code === "PROVIDER_NOT_CONFIGURED") {
-      return res.status(503).json({ error: "AI provider not configured", detail: err.detail, conversationId: convId });
+      return res.status(503).json({ error: "AI provider not configured", detail: err.detail, conversationId: convId, agentId: effectiveAgentId, agentNotice });
     }
-    res.status(502).json({ error: "The AI provider returned an error.", detail: err.message, conversationId: convId });
+    res.status(502).json({ error: "The AI provider returned an error.", detail: err.message, conversationId: convId, agentId: effectiveAgentId, agentNotice });
   }
 });
 

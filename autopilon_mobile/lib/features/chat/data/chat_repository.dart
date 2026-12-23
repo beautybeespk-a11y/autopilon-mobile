@@ -5,7 +5,27 @@ import 'chat_models.dart';
 class SendResult {
   final String conversationId;
   final ChatMessage assistantMessage;
-  SendResult({required this.conversationId, required this.assistantMessage});
+  // What the server actually resolved (fallback/rebind/plain). hasAgentId
+  // distinguishes "server said plain (null)" from an older server that
+  // didn't return the field at all.
+  final bool hasAgentId;
+  final String? agentId;
+  final String? agentNotice;
+  SendResult({
+    required this.conversationId,
+    required this.assistantMessage,
+    this.hasAgentId = false,
+    this.agentId,
+    this.agentNotice,
+  });
+}
+
+/// GET /chat/conversations/:id/messages returns
+/// { conversation: {...}, messages: [...] } — not a bare list.
+class ConversationMessages {
+  final Conversation? conversation;
+  final List<ChatMessage> messages;
+  ConversationMessages({this.conversation, required this.messages});
 }
 
 class ConfirmationOutcome {
@@ -29,9 +49,32 @@ class ChatRepository {
         parse: (data) => (data as List).map((a) => ChatAgent.fromJson(a)).toList(),
       );
 
-  Future<ApiResult<List<ChatMessage>>> messages(String conversationId) => _api.get<List<ChatMessage>>(
+  Future<ApiResult<ConversationMessages>> messages(String conversationId) =>
+      _api.get<ConversationMessages>(
         '/chat/conversations/$conversationId/messages',
-        parse: (data) => (data as List).map((m) => ChatMessage.fromJson(m)).toList(),
+        parse: (data) {
+          // Tolerate a bare list too, in case of an older server.
+          if (data is List) {
+            return ConversationMessages(
+              messages: data
+                  .map((m) => ChatMessage.fromJson(Map<String, dynamic>.from(m as Map)))
+                  .toList(),
+            );
+          }
+          final d = Map<String, dynamic>.from(data as Map);
+          final conv = d['conversation'];
+          final msgs = d['messages'];
+          return ConversationMessages(
+            conversation: conv is Map
+                ? Conversation.fromJson(Map<String, dynamic>.from(conv))
+                : null,
+            messages: msgs is List
+                ? msgs
+                    .map((m) => ChatMessage.fromJson(Map<String, dynamic>.from(m as Map)))
+                    .toList()
+                : [],
+          );
+        },
       );
 
   /// Uploads a picked photo to the Knowledge Library and returns its item id
@@ -68,6 +111,9 @@ class ChatRepository {
           final d = data as Map<String, dynamic>;
           return SendResult(
             conversationId: d['conversationId']?.toString() ?? '',
+            hasAgentId: d.containsKey('agentId'),
+            agentId: d['agentId']?.toString(),
+            agentNotice: d['agentNotice']?.toString(),
             assistantMessage: ChatMessage(
               id: d['assistantMessageId']?.toString() ?? 'a-${DateTime.now().millisecondsSinceEpoch}',
               role: 'assistant',

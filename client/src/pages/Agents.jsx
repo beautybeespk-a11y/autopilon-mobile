@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Bot, Plus, Trash2, Copy, Power, PowerOff, LibraryBig, Store } from "lucide-react";
+import { Bot, Plus, Trash2, Copy, Power, PowerOff, LibraryBig, Store, Archive, RotateCcw } from "lucide-react";
 import { Card, Button, Badge, EmptyState, Input } from "../components/ui/index.jsx";
 import { api } from "../lib/api.js";
 
@@ -8,12 +8,26 @@ export default function Agents() {
   const [agents, setAgents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState(null);
+  const [showArchived, setShowArchived] = useState(false);
+  // { type: "archive" | "delete", agent } — both destructive-looking
+  // actions confirm first; archive is reversible, delete is not.
+  const [confirming, setConfirming] = useState(null);
   const navigate = useNavigate();
 
-  const load = () => api.get("/agents").then(setAgents).catch(() => {}).finally(() => setLoading(false));
-  useEffect(() => { load(); }, []);
+  const load = (archived = showArchived) =>
+    api.get(archived ? "/agents?archived=true" : "/agents").then(setAgents).catch(() => {}).finally(() => setLoading(false));
+  useEffect(() => { load(showArchived); }, [showArchived]);
 
+  const archive = async (id) => { setBusyId(id); try { await api.post(`/agents/${id}/archive`, {}); await load(); } finally { setBusyId(null); } };
+  const restore = async (id) => { setBusyId(id); try { await api.post(`/agents/${id}/unarchive`, {}); await load(); } finally { setBusyId(null); } };
   const remove = async (id) => { await api.del(`/agents/${id}`); load(); };
+  const runConfirmed = async () => {
+    if (!confirming) return;
+    const { type, agent } = confirming;
+    setConfirming(null);
+    if (type === "archive") await archive(agent.id);
+    else await remove(agent.id);
+  };
   const clone = async (id) => { setBusyId(id); try { await api.post(`/agents/${id}/clone`, {}); await load(); } finally { setBusyId(null); } };
   const toggleStatus = async (a) => {
     setBusyId(a.id);
@@ -39,6 +53,9 @@ export default function Agents() {
           <p className="mt-1 text-muted">Agents you've built and their skills.</p>
         </div>
         <div className="flex gap-2">
+          <Button variant="outline" onClick={() => setShowArchived((v) => !v)}>
+            <Archive size={16} /> {showArchived ? "Hide archived" : "Show archived"}
+          </Button>
           <Button variant="outline" to="/app/agents/library"><LibraryBig size={16} /> Browse library</Button>
           <Button to="/app/agents/new"><Plus size={16} /> New agent</Button>
         </div>
@@ -61,7 +78,12 @@ export default function Agents() {
                       <button title={a.status === "active" ? "Deactivate" : "Activate"} disabled={busyId === a.id} onClick={() => toggleStatus(a)} className="rounded-lg p-1.5 text-muted hover:bg-elevated hover:text-ink disabled:opacity-50">
                         {a.status === "active" ? <PowerOff size={16} /> : <Power size={16} />}
                       </button>
-                      <button onClick={() => remove(a.id)} className="rounded-lg p-1.5 text-muted hover:bg-elevated hover:text-red-500"><Trash2 size={16} /></button>
+                      {a.archivedAt ? (
+                        <button title="Restore from archive" disabled={busyId === a.id} onClick={() => restore(a.id)} className="rounded-lg p-1.5 text-muted hover:bg-elevated hover:text-ink disabled:opacity-50"><RotateCcw size={16} /></button>
+                      ) : (
+                        <button title="Archive" disabled={busyId === a.id} onClick={() => setConfirming({ type: "archive", agent: a })} className="rounded-lg p-1.5 text-muted hover:bg-elevated hover:text-ink disabled:opacity-50"><Archive size={16} /></button>
+                      )}
+                      <button title="Delete" onClick={() => setConfirming({ type: "delete", agent: a })} className="rounded-lg p-1.5 text-muted hover:bg-elevated hover:text-red-500"><Trash2 size={16} /></button>
                     </>
                   )}
                 </div>
@@ -73,6 +95,12 @@ export default function Agents() {
                 <Badge tone={a.status === "active" ? "success" : "muted"}>{a.status}</Badge>
                 <Badge tone="muted">v{a.version || 1}</Badge>
                 {a.scope !== "personal" && <Badge tone="accent">{a.scope === "organization" ? "Shared: org" : "Shared: workspace"}</Badge>}
+                {a.archivedAt && <Badge tone="muted">Archived</Badge>}
+                {a.duplicateGroupSize > 1 && (
+                  <Badge tone="accent">
+                    Duplicate group of {a.duplicateGroupSize}
+                  </Badge>
+                )}
               </div>
               {publishingAgent?.id === a.id && (
                 <div className="mt-3 space-y-2 border-t border-line pt-3">
@@ -86,6 +114,27 @@ export default function Agents() {
               )}
             </Card>
           ))}
+        </div>
+      )}
+
+      {confirming && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true">
+          <Card className="w-full max-w-md p-6">
+            <h2 className="font-display text-lg font-semibold">
+              {confirming.type === "archive" ? `Archive "${confirming.agent.name}"?` : `Delete "${confirming.agent.name}"?`}
+            </h2>
+            <p className="mt-2 text-sm text-muted">
+              {confirming.type === "archive"
+                ? "It will be hidden from your agent lists and pickers. Nothing is deleted — chats and settings stay, and you can restore it any time from “Show archived”."
+                : "This permanently deletes the agent. Its chats stay, but they will no longer be attached to this agent. This cannot be undone — archive instead if you might want it back."}
+            </p>
+            <div className="mt-5 flex gap-2">
+              <Button variant="outline" className="flex-1" onClick={() => setConfirming(null)}>Cancel</Button>
+              <Button className="flex-1" onClick={runConfirmed}>
+                {confirming.type === "archive" ? "Archive" : "Delete permanently"}
+              </Button>
+            </div>
+          </Card>
         </div>
       )}
     </div>

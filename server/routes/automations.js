@@ -32,7 +32,7 @@ router.post("/from-template/:templateId", (req, res) => {
   // skills/tools out of the box — same fallback used elsewhere (Chat page,
   // the builder's own default). Without an agent, every action step fails
   // permission checks immediately, regardless of what it's trying to do.
-  const defaultAgent = db.prepare("SELECT id FROM agents WHERE userId = ? ORDER BY createdAt ASC LIMIT 1").get(req.session.userId);
+  const defaultAgent = db.prepare("SELECT id FROM agents WHERE userId = ? AND archivedAt IS NULL ORDER BY createdAt ASC LIMIT 1").get(req.session.userId);
   const id = engine.createAutomation(req.session.userId, {
     name: template.name,
     description: template.description,

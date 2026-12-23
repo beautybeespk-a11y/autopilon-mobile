@@ -21,6 +21,7 @@ import { gatherPerformanceBreakdown } from "../../agents/metaExpertV2/performanc
 import { gatherDailyCheckin } from "../../agents/metaExpertV2/dailyCheckin.js";
 import { getActiveStrategyForConversation, getMostRecentStrategyForConversation, preserveStrategyAfterRejection } from "../../agents/metaExpertV2/strategyStore.js";
 import { INTERNAL_STRATEGY_SCHEMA } from "../../agents/metaExpertV2/strategySchema.js";
+import { MANUAL_PLACEMENT_VALUES } from "../../agents/metaExpertV2/placements.js";
 import { assertV2RuntimeEnabled } from "../../agents/metaExpertV2/runtimeGate.js";
 import { getTargetCostPerOrder, setTargetCostPerOrder, userMessageStatesTarget, proposeScalePause, applyScalePause } from "../../agents/metaExpertV2/scalePauseRules.js";
 
@@ -89,7 +90,7 @@ registerTool({
       countries: { type: "array", items: { type: "string" }, description: "ISO 3166-1 alpha-2 country codes, e.g. [\"PK\"]." },
       targeting_approach: { type: "string", enum: INTERNAL_STRATEGY_SCHEMA.properties.targeting_approach.enum },
       placements: { type: "string", enum: INTERNAL_STRATEGY_SCHEMA.properties.placements.enum },
-      manual_placements: { type: "array", items: { type: "string" } },
+      manual_placements: { type: "array", items: { type: "string", enum: MANUAL_PLACEMENT_VALUES }, description: "Required when placements is MANUAL. Typed values only (FACEBOOK/INSTAGRAM alone = that whole platform); these are sent to Meta as publisher_platforms + facebook_positions/instagram_positions. Instagram-only placements require a resolved Instagram identity." },
       creative_strategy: {
         type: "object",
         description:

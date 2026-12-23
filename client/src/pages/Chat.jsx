@@ -167,6 +167,10 @@ export default function Chat() {
   // 503 (provider misconfigured) may use that banner; everything else
   // gets this neutral one.
   const [chatErr, setChatErr] = useState(null);
+  // Old chats: the conversation's agent was deleted / is no longer
+  // accessible, so the chat continues as plain chat. Shown as a neutral
+  // notice (not an error) until the user picks another agent.
+  const [agentNotice, setAgentNotice] = useState(null);
   const [attachment, setAttachment] = useState(null); // { title, extractedText, note } | { title, isImage, id, previewUrl }
   const [attachUploading, setAttachUploading] = useState(false);
   const [attachError, setAttachError] = useState(null);
@@ -178,6 +182,7 @@ export default function Chat() {
   const [justRepliedId, setJustRepliedId] = useState(null); // triggers exactly one autoplay, for the reply that just arrived
   const [showHistory, setShowHistory] = useState(false); // mobile drawer; sidebar is always visible on lg+
   const scrollRef = useRef(null);
+  const activeIdRef = useRef(null); // mirror for the initial agents load below
   const fileInputRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
@@ -195,7 +200,9 @@ export default function Chat() {
       setAgents(list);
       // Default to the user's first agent (so tools are available out of the
       // box) rather than silently landing on the no-agent/no-tools option.
-      if (list.length && !agentId) setAgentId(list[0].id);
+      // Not if a conversation was opened meanwhile: opening adopts its
+      // agent (or plain for a dead/plain chat) and must not be overridden.
+      if (list.length && !agentId && !activeIdRef.current) setAgentId(list[0].id);
     }).catch(() => {});
     if (location.state?.prompt) send(location.state.prompt);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -206,18 +213,40 @@ export default function Chat() {
   useEffect(() => () => stopRecordingTimer(), []);
 
   const openConversation = async (id) => {
+    activeIdRef.current = id;
     setActiveId(id);
     setShowHistory(false);
+    setAgentNotice(null);
     const d = await api.get(`/chat/conversations/${id}/messages`);
     setMessages(d.messages.map((m) => ({ ...m, ...(m.meta || {}) })));
     // Round 58 — the dropdown never re-synced to the conversation actually
     // open: messages were posted with whatever agent the dropdown held,
     // which is how a stale selection 404'd a whole turn as "Agent not
     // found" (the server now falls back to the conversation's agent, but
-    // the client should post the right id in the first place). The API
-    // returns the conversation's agentId; adopt it when present. Plain
-    // chats (no agentId) leave the dropdown untouched.
-    if (d.conversation?.agentId) setAgentId(d.conversation.agentId);
+    // the client should post the right id in the first place).
+    //
+    // Old chats: adopt the conversation's agentId ONLY if it is still in
+    // the agents list (and the server says it is available). A dead id
+    // adopted blindly is not even a dropdown option, and posting it used
+    // to 404 every turn — drop to plain chat with a notice instead; the
+    // server clears the dead binding on the next message. A plain chat
+    // (no agentId) selects plain, so sending doesn't silently rebind it
+    // to whatever the dropdown happened to hold.
+    let list = agents;
+    if (!list.length) {
+      // Agents may not have loaded yet — fetch before judging the id, so
+      // a healthy agent isn't mistaken for a dead one.
+      try { list = await api.get("/agents"); setAgents(list); } catch { list = []; }
+    }
+    const convAgentId = d.conversation?.agentId;
+    if (convAgentId && d.conversation.agentAvailable !== false && list.some((a) => a.id === convAgentId)) {
+      setAgentId(convAgentId);
+    } else if (convAgentId) {
+      setAgentId("");
+      setAgentNotice("That agent is no longer available, so you're continuing as plain chat without an agent. Pick another agent anytime to use its tools.");
+    } else {
+      setAgentId("");
+    }
   };
 
   const clearAttachment = () => {
@@ -227,7 +256,11 @@ export default function Chat() {
     });
   };
 
-  const newConversation = () => { setActiveId(null); setMessages([]); setProviderErr(null); setChatErr(null); clearAttachment(); setShowHistory(false); };
+  const newConversation = () => { activeIdRef.current = null; setActiveId(null); setMessages([]); setProviderErr(null); setChatErr(null); setAgentNotice(null); clearAttachment(); setShowHistory(false); };
+
+  // Picking an agent (or plain) by hand settles the question the notice
+  // was about — clear it.
+  const onAgentChange = (id) => { setAgentId(id); setAgentNotice(null); };
 
   const renameConversation = async (id, title) => {
     const result = await api.patch(`/chat/conversations/${id}`, { title });
@@ -343,6 +376,11 @@ export default function Chat() {
     try {
       const d = await api.post("/chat/message", { conversationId: activeId, content, agentId: agentId || undefined, ...attachmentPayload });
       setActiveId(d.conversationId);
+      // Adopt exactly what the server resolved: a fallback to the
+      // conversation's agent, a rebind to a newly picked one, or plain
+      // chat (agentId null) with a notice when the old agent is gone.
+      if ("agentId" in d) setAgentId(d.agentId || "");
+      setAgentNotice(d.agentNotice || null);
       const assistantId = d.assistantMessageId || ("a-" + Date.now());
       setMessages((m) => [
         ...m,
@@ -358,6 +396,10 @@ export default function Chat() {
       if (err.status === 503) { setProviderErr(err.detail || "AI provider not configured"); setChatErr(null); }
       else { setProviderErr(null); setChatErr(err.message || "Something went wrong."); }
       if (err.data?.conversationId) setActiveId(err.data.conversationId);
+      // A rebind/clear is persisted before the provider runs, so adopt
+      // the returned agentId/notice even when the turn itself failed.
+      if (err.data && "agentId" in err.data) setAgentId(err.data.agentId || "");
+      if (err.data?.agentNotice) setAgentNotice(err.data.agentNotice);
     } finally {
       setSending(false);
     }
@@ -408,7 +450,7 @@ export default function Chat() {
           conversations={conversations}
           agents={agents}
           agentId={agentId}
-          onAgentChange={setAgentId}
+          onAgentChange={onAgentChange}
           activeId={activeId}
           onOpen={openConversation}
           onNew={newConversation}
@@ -494,6 +536,12 @@ export default function Chat() {
         {chatErr && (
           <div className="mx-auto mb-2 flex w-[calc(100%-2rem)] max-w-[800px] items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-500">
             <AlertTriangle size={16} /> Something went wrong — {chatErr}
+          </div>
+        )}
+        {agentNotice && (
+          <div className="mx-auto mb-2 flex w-[calc(100%-2rem)] max-w-[800px] items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-sm text-muted">
+            <AlertTriangle size={16} className="shrink-0" /> <span className="flex-1">{agentNotice}</span>
+            <button onClick={() => setAgentNotice(null)} className="shrink-0 rounded p-0.5 text-muted hover:text-ink" aria-label="Dismiss"><X size={14} /></button>
           </div>
         )}
         {voiceError && (

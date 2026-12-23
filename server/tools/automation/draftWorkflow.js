@@ -61,7 +61,7 @@ registerTool({
       triggerType: plan.triggerType || "manual",
       triggerConfig: plan.triggerConfig || {},
       steps: plan.steps,
-      agentId: db.prepare("SELECT id FROM agents WHERE userId = ? ORDER BY createdAt ASC LIMIT 1").get(context.userId)?.id || null,
+      agentId: db.prepare("SELECT id FROM agents WHERE userId = ? AND archivedAt IS NULL ORDER BY createdAt ASC LIMIT 1").get(context.userId)?.id || null,
       status: "draft",
     });
     return { automationId, name: plan.name, status: "draft", stepCount: plan.steps.length };

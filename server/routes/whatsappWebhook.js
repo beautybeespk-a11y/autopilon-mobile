@@ -73,7 +73,13 @@ async function processWebhookEvents(body) {
       : `[${event.type} message received]`;
 
     const settings = JSON.parse(db.prepare("SELECT meta FROM integrations WHERE userId = ? AND provider = 'whatsapp'").get(owner.userId)?.meta || "{}");
-    const agentId = settings.defaultAgentId || db.prepare("SELECT id FROM agents WHERE userId = ? ORDER BY createdAt ASC LIMIT 1").get(owner.userId)?.id || null;
+    // An archived agent must not keep answering WhatsApp by default: a
+    // configured default that has since been archived falls back to the
+    // owner's first non-archived agent.
+    const configuredDefault = settings.defaultAgentId
+      ? db.prepare("SELECT id FROM agents WHERE id = ? AND userId = ? AND archivedAt IS NULL").get(settings.defaultAgentId, owner.userId)?.id
+      : null;
+    const agentId = configuredDefault || db.prepare("SELECT id FROM agents WHERE userId = ? AND archivedAt IS NULL ORDER BY createdAt ASC LIMIT 1").get(owner.userId)?.id || null;
 
     const conversationId = resolveConversation(owner.userId, event.from, agentId);
     logWhatsAppMessage({ waMessageId: event.waMessageId, direction: "inbound", type: event.type, status: "received" });

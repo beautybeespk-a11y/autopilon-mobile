@@ -10,6 +10,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { isGenericAudience } from "./policy.js";
+import { MANUAL_PLACEMENT_VALUES, normalizeManualPlacements, isInstagramOnlyPlacements } from "./placements.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const INTERNAL_STRATEGY_SCHEMA = JSON.parse(fs.readFileSync(path.join(__dirname, "internal_strategy_schema.json"), "utf8"));
@@ -115,6 +116,15 @@ export function normalizeStrategyEnumAliases(strategy) {
       normalized[field] = aliasMap[value];
       appliedAliases.push({ field, from: value, to: aliasMap[value] });
     }
+  }
+  // Manual placements: normalize harmless naming drift ("Instagram
+  // Reels", INSTAGRAM_FEED) to the canonical typed values placements.js
+  // maps onto Meta targeting. Unknown values are left untouched so
+  // structural validation can reject them by name — never guessed.
+  if (Array.isArray(normalized.manual_placements)) {
+    const { values } = normalizeManualPlacements(normalized.manual_placements);
+    const unknown = normalized.manual_placements.filter((v) => !normalizeManualPlacements([v]).values.length);
+    normalized.manual_placements = [...values, ...unknown];
   }
   return { strategy: normalized, appliedAliases };
 }
@@ -434,7 +444,7 @@ export function validateStrategyStructure(strategy) {
       fail("countries", "countries must be a non-empty array of 2-letter ISO 3166-1 country codes (e.g. \"PK\") — what real Meta targeting is actually built from.");
     }
     if (strategy.placements === "MANUAL" && (!Array.isArray(strategy.manual_placements) || strategy.manual_placements.length === 0)) {
-      fail("manual_placements", "manual_placements is required (and must be non-empty) when placements is MANUAL.");
+      fail("manual_placements", "manual_placements is required (and must be non-empty) when placements is MANUAL — refusing to silently run Advantage+ placements instead.");
     }
     if (!strategy.creative_strategy || typeof strategy.creative_strategy !== "object") {
       fail("creative_strategy", "creative_strategy is required and must be an object with source + description.");
@@ -471,6 +481,21 @@ export function validateStrategyStructure(strategy) {
           fail("creative_strategy.linkedProduct", "creative_strategy.linkedProduct, when present, must be an object with a non-empty string \"name\".");
         }
       }
+    }
+  }
+
+  // Typed manual placements (placements.js) — validated in BOTH modes:
+  // an explicit_action strategy may also carry MANUAL placements, and an
+  // unknown value must be rejected here, at build time, not discovered
+  // (or silently dropped to Advantage+) at execution.
+  if (mode === "explicit_action" && strategy.placements === "MANUAL"
+    && (!Array.isArray(strategy.manual_placements) || strategy.manual_placements.length === 0)) {
+    fail("manual_placements", "manual_placements is required (and must be non-empty) when placements is MANUAL — refusing to silently run Advantage+ placements instead.");
+  }
+  if (Array.isArray(strategy.manual_placements) && strategy.manual_placements.length) {
+    const { unknown } = normalizeManualPlacements(strategy.manual_placements);
+    if (unknown.length) {
+      fail("manual_placements", `Unknown manual placement(s): ${unknown.map((u) => JSON.stringify(u)).join(", ")}. Valid placements are: ${MANUAL_PLACEMENT_VALUES.join(", ")}.`);
     }
   }
 
@@ -514,7 +539,11 @@ export function validateStrategyAgainstContext(strategy, { resolvedAdAccountId, 
   if (!resolvedPageId) fail("facebook_page", "No Facebook Page could be resolved for this strategy — a real, connected Page is required.");
 
   if (strategy.instagram_identity && !resolvedInstagramId) {
-    fail("instagram_identity", "The strategy references an Instagram identity, but none could be resolved (Instagram may not be connected).");
+    fail("instagram_identity", "The strategy references an Instagram identity, but none could be resolved (Instagram may not be connected, the Instagram permission may be missing — reconnect and approve it — or more than one account is available with none linked to the Page).");
+  }
+
+  if (isInstagramOnlyPlacements(strategy) && !resolvedInstagramId) {
+    fail("manual_placements", "These placements are Instagram-only, but no Instagram Business Account identity could be resolved for the connected Facebook Page — Meta needs that identity to run Instagram-only ads. Link the Instagram account to the Page (or reconnect Meta and approve the Instagram permission), or revise the placements to include Facebook.");
   }
 
   if (strategy.mode !== "explicit_action" && PURCHASE_LIKE_EVENTS.has(strategy.optimization_event) && !resolvedPixelId && !pixelAmbiguous) {
