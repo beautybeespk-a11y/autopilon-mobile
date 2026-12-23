@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
 import db from "../db.js";
+import { cryptoRandom } from "../middleware.js";
+import { createNotification } from "./notifications.js";
 import { createAgent, getTemplateSyncInfo, syncAgentFromTemplate } from "./agentManager.js";
 import { isFeatureEnabled } from "./featureFlags.js";
 
@@ -200,6 +203,7 @@ export function installTemplate(userId, templateId, overrideName, orgId) {
     skillIds: template.skillIds,
     templateId: template.id,
     templateSyncedInstructions: template.instructions,
+    templateVersion: templateVersionOf(template),
   });
 }
 
@@ -212,7 +216,18 @@ export function getTemplateSyncStatus(userId, agentId) {
   const template = agent?.templateId ? AGENT_TEMPLATES.find((t) => t.id === agent.templateId) : null;
   const info = getTemplateSyncInfo(userId, agentId, template?.instructions);
   if (!info.fromTemplate) return info;
-  return { ...info, templateName: template?.name || null, templateRemoved: !template };
+  const row = db.prepare("SELECT instructions, templateSyncedInstructions, templateVersion, templateUpdateDismissedVersion, templateLastSyncAt FROM agents WHERE id = ?").get(agentId);
+  const currentVersion = template ? templateVersionOf(template) : null;
+  const customized = template && row.instructions === template.instructions ? false : info.customized;
+  return {
+    ...info, customized,
+    templateName: template?.name || null, templateRemoved: !template,
+    templateVersion: currentVersion, syncedVersion: row.templateVersion || null,
+    lastSyncAt: row.templateLastSyncAt || null,
+    dismissedVersion: row.templateUpdateDismissedVersion || null,
+    updateDismissed: Boolean(currentVersion && row.templateUpdateDismissedVersion === currentVersion),
+    diffSummary: template && info.updateAvailable ? diffSummary(row.templateSyncedInstructions || row.instructions || "", template.instructions) : null,
+  };
 }
 
 // Refreshes an agent to its template's current instructions/skills. Throws
@@ -223,5 +238,121 @@ export function updateAgentFromTemplate(userId, agentId, force = false) {
   if (!agent?.templateId) throw new Error("This agent wasn't installed from a template.");
   const template = AGENT_TEMPLATES.find((t) => t.id === agent.templateId);
   if (!template) throw new Error(`Template "${agent.templateId}" no longer exists.`);
-  return syncAgentFromTemplate(userId, agentId, { instructions: template.instructions, skillIds: template.skillIds, templateName: template.name }, force);
+  const before = db.prepare("SELECT templateVersion FROM agents WHERE id = ?").get(agentId);
+  const updated = syncAgentFromTemplate(userId, agentId, { instructions: template.instructions, skillIds: template.skillIds, templateName: template.name }, force);
+  markSynced(agentId, template);
+  logSync(agentId, userId, template.id, before?.templateVersion, templateVersionOf(template), force ? "applied_over_customized" : "applied");
+  return updated;
+}
+
+// --- Safe template sync -------------------------------------------------
+// Template version = content hash of its instructions, so ANY template
+// edit (Phase 3 point 11, 3.1 point 12, future fixes) is a new version
+// automatically — no manual version bump to forget.
+export function templateVersionOf(template) {
+  return createHash("sha256").update(template.instructions || "").digest("hex").slice(0, 12);
+}
+
+function logSync(agentId, userId, templateId, fromVersion, toVersion, action) {
+  db.prepare("INSERT INTO agent_template_sync_log (id, agentId, userId, templateId, fromVersion, toVersion, action, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(cryptoRandom(), agentId, userId || null, templateId, fromVersion || null, toVersion || null, action, new Date().toISOString());
+}
+
+function markSynced(agentId, template) {
+  db.prepare("UPDATE agents SET templateVersion = ?, templateLastSyncAt = ?, templateUpdateDismissedVersion = NULL WHERE id = ?")
+    .run(templateVersionOf(template), new Date().toISOString(), agentId);
+}
+
+// Plain diff summary for the preview: how many lines the new template
+// adds/removes vs the last-synced text, with a few added lines shown.
+export function diffSummary(oldText, newText) {
+  const oldLines = new Set(String(oldText).split("\n").map((l) => l.trim()).filter(Boolean));
+  const newLines = String(newText).split("\n").map((l) => l.trim()).filter(Boolean);
+  const added = newLines.filter((l) => !oldLines.has(l));
+  const newSet = new Set(newLines);
+  const removed = [...oldLines].filter((l) => !newSet.has(l));
+  return {
+    addedLines: added.length, removedLines: removed.length,
+    preview: added.slice(0, 5).map((l) => (l.length > 180 ? l.slice(0, 180) + "…" : l)),
+  };
+}
+
+// Owner explicitly keeps their customized instructions over this template
+// version. Recorded + audited; a LATER template version will notify again.
+export function keepTemplateUpdate(userId, agentId) {
+  const status = getTemplateSyncStatus(userId, agentId);
+  if (!status.fromTemplate || status.templateRemoved) throw new Error("No template update to keep against.");
+  db.prepare("UPDATE agents SET templateUpdateDismissedVersion = ? WHERE id = ?").run(status.templateVersion, agentId);
+  logSync(agentId, userId, status.templateId, status.syncedVersion, status.templateVersion, "kept_customized");
+  return getTemplateSyncStatus(userId, agentId);
+}
+
+// The sweep. Idempotent and safe by construction:
+//  - unmodified installed agents (instructions == last-synced snapshot)
+//    auto-update to the latest template, logged + owner notified;
+//  - customized agents are NEVER overwritten — owner gets one notice per
+//    template version with apply/keep choice in the agent settings;
+//  - legacy agents with no snapshot cannot be proven unmodified, so they
+//    are treated as customized (notice only), unless they already match
+//    the current template exactly, in which case the snapshot is adopted.
+// opts: { userId } limits to that owner's agents; omit for all (boot/admin).
+// opts.notify injectable for tests.
+export function runTemplateSyncSweep({ userId = null, notify = createNotification } = {}) {
+  const agents = userId
+    ? db.prepare("SELECT * FROM agents WHERE templateId IS NOT NULL AND userId = ?").all(userId)
+    : db.prepare("SELECT * FROM agents WHERE templateId IS NOT NULL").all();
+  const result = { checked: 0, autoUpdated: [], notices: [], adopted: [], skipped: 0 };
+  for (const agent of agents) {
+    const template = AGENT_TEMPLATES.find((t) => t.id === agent.templateId);
+    if (!template) { result.skipped++; continue; }
+    result.checked++;
+    const version = templateVersionOf(template);
+    if (agent.instructions === template.instructions) {
+      if (agent.templateSyncedInstructions !== template.instructions || agent.templateVersion !== version) {
+        db.prepare("UPDATE agents SET templateSyncedInstructions = ?, templateVersion = ?, templateLastSyncAt = ? WHERE id = ?")
+          .run(template.instructions, version, new Date().toISOString(), agent.id);
+        result.adopted.push(agent.id);
+      }
+      continue;
+    }
+    const unmodified = agent.templateSyncedInstructions && agent.instructions === agent.templateSyncedInstructions;
+    if (unmodified) {
+      syncAgentFromTemplate(agent.userId, agent.id, { instructions: template.instructions, skillIds: template.skillIds, templateName: template.name }, false);
+      markSynced(agent.id, template);
+      logSync(agent.id, agent.userId, template.id, agent.templateVersion, version, "auto_updated");
+      notify(agent.userId, {
+        type: "agent_template_updated",
+        title: `"${agent.name}" was updated to the latest ${template.name} instructions`,
+        body: "You hadn't customized this agent, so the improvement was applied automatically. Nothing else changed.",
+        link: `/app/agents/${agent.id}/edit`,
+      });
+      result.autoUpdated.push(agent.id);
+      continue;
+    }
+    // Customized: notice once per template version, never overwrite.
+    if (agent.templateUpdateDismissedVersion === version) { result.skipped++; continue; }
+    const alreadyNotified = db.prepare(
+      "SELECT 1 FROM agent_template_sync_log WHERE agentId = ? AND toVersion = ? AND action = 'notice_sent'"
+    ).get(agent.id, version);
+    if (alreadyNotified) { result.skipped++; continue; }
+    logSync(agent.id, agent.userId, template.id, agent.templateVersion, version, "notice_sent");
+    notify(agent.userId, {
+      type: "agent_template_update_available",
+      title: `An update is available for "${agent.name}"`,
+      body: `The ${template.name} template has improved. You've customized this agent, so nothing was changed — review the update and choose apply or keep yours.`,
+      link: `/app/agents/${agent.id}/edit`,
+    });
+    result.notices.push(agent.id);
+  }
+  return result;
+}
+
+// Automatic check when a user loads the app (agent library list), throttled
+// per user so it never becomes a per-request cost. Boot runs the full sweep.
+const lastSweepByUser = new Map();
+export function maybeSweepForUser(userId, nowMs = Date.now()) {
+  if (!userId) return null;
+  if (nowMs - (lastSweepByUser.get(userId) || 0) < 3600_000) return null;
+  lastSweepByUser.set(userId, nowMs);
+  try { return runTemplateSyncSweep({ userId }); } catch { return null; }
 }
