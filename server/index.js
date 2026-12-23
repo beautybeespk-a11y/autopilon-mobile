@@ -77,6 +77,7 @@ import { ensurePublicApiFlags } from "./publicApi/featureGate.js";
 import { sweepExpiredIdempotencyKeys } from "./publicApi/idempotency.js";
 import { initializeSchedulesOnBoot } from "./automation/scheduler.js";
 import { initializeCheckinPushScheduler } from "./orchestrator/checkinPush.js";
+import { runTemplateSyncSweep } from "./orchestrator/agentLibrary.js";
 import { runScheduledAutomation } from "./automation/runner.js";
 import { initializeQueueProcessor } from "./automation/eventQueue.js";
 import "./jobs/handlers.js"; // side-effect: registers built-in job handlers
@@ -322,6 +323,10 @@ app.listen(PORT, () => {
   console.log(`AI Agent Platform API running on http://localhost:${PORT}`);
   initializeSchedulesOnBoot(runScheduledAutomation);
   initializeCheckinPushScheduler(); // daily Meta Ads check-in push, 9am user timezone
+  // Safe template sync on boot: unmodified installed agents auto-update to
+  // the latest template instructions; customized agents are never
+  // overwritten, only notified once per template version. Idempotent.
+  setImmediate(() => { try { const r = runTemplateSyncSweep(); if (r.autoUpdated.length || r.notices.length) console.log(`Template sync: ${r.autoUpdated.length} auto-updated, ${r.notices.length} notices`); } catch (e) { console.error("Template sync sweep failed:", e.message); } });
   initializeQueueProcessor();
   // [OPTIONAL, default true] Set RUN_INLINE_JOB_PROCESSOR=false once one or
   // more standalone `node worker.js` processes are handling jobs (Phase 18

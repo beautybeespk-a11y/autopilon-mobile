@@ -90,15 +90,15 @@ function setSkills(agentId, skillIds) {
 }
 
 export function createAgent(userId, fields) {
-  const { name, description, instructions, personality, avatar, category, aiProvider, aiModel, orgId, workspaceId, skillIds, templateId, templateSyncedInstructions } = fields;
+  const { name, description, instructions, personality, avatar, category, aiProvider, aiModel, orgId, workspaceId, skillIds, templateId, templateSyncedInstructions, templateVersion } = fields;
   if (!name?.trim()) throw new Error("Agent name is required.");
   if (orgId) enforceQuota(orgId, "maxAgents", "agents");
   const id = cryptoRandom();
   const ts = now();
   db.prepare(
-    `INSERT INTO agents (id, userId, name, description, instructions, personality, avatar, category, aiProvider, aiModel, orgId, workspaceId, templateId, templateSyncedInstructions, status, version, createdAt, updatedAt)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?)`
-  ).run(id, userId, name, description || "", instructions || "", personality || "professional", avatar || null, category || "general", aiProvider || null, aiModel || null, orgId || null, workspaceId || null, templateId || null, templateSyncedInstructions || null, ts, ts);
+    `INSERT INTO agents (id, userId, name, description, instructions, personality, avatar, category, aiProvider, aiModel, orgId, workspaceId, templateId, templateSyncedInstructions, templateVersion, templateLastSyncAt, status, version, createdAt, updatedAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?)`
+  ).run(id, userId, name, description || "", instructions || "", personality || "professional", avatar || null, category || "general", aiProvider || null, aiModel || null, orgId || null, workspaceId || null, templateId || null, templateSyncedInstructions || null, templateVersion || null, templateVersion ? ts : null, ts, ts);
   setSkills(id, skillIds);
   const agent = loadAgentWithSkills(id);
   recordVersion(id, 1, snapshotOf(agent), "Created");
@@ -120,7 +120,7 @@ export function getTemplateSyncInfo(userId, agentId, currentTemplateInstructions
   return {
     fromTemplate: true,
     templateId: agent.templateId,
-    customized: agent.instructions !== agent.templateSyncedInstructions,
+    customized: !agent.templateSyncedInstructions || agent.instructions !== agent.templateSyncedInstructions,
     updateAvailable: currentTemplateInstructions !== undefined ? currentTemplateInstructions !== agent.templateSyncedInstructions : null,
   };
 }
@@ -136,7 +136,7 @@ export function syncAgentFromTemplate(userId, agentId, { instructions, skillIds,
   const agent = db.prepare("SELECT * FROM agents WHERE id = ?").get(agentId);
   if (!agent || !canManageAgent(userId, agent)) throw new Error("Agent not found.");
   if (!agent.templateId) throw new Error("This agent wasn't installed from a template.");
-  const customized = agent.instructions !== agent.templateSyncedInstructions;
+  const customized = !agent.templateSyncedInstructions || agent.instructions !== agent.templateSyncedInstructions;
   if (customized && !force) {
     const err = new Error("This agent's instructions have been edited since it was installed — updating will overwrite those changes.");
     err.code = "CUSTOMIZED";

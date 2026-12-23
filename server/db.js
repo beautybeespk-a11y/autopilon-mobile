@@ -425,6 +425,19 @@ if (!agentCols.includes("workspaceId")) db.exec("ALTER TABLE agents ADD COLUMN w
 // latest text (which tells it whether an update exists at all).
 if (!agentCols.includes("templateId")) db.exec("ALTER TABLE agents ADD COLUMN templateId TEXT");
 if (!agentCols.includes("templateSyncedInstructions")) db.exec("ALTER TABLE agents ADD COLUMN templateSyncedInstructions TEXT");
+// Safe template sync (Dec 2026): templateVersion = hash of the template
+// instructions last synced into this agent; templateUpdateDismissedVersion
+// = the template version the owner explicitly chose to keep their own
+// customized instructions over (so the notice does not nag for that same
+// version again). Audit trail in agent_template_sync_log below.
+if (!agentCols.includes("templateVersion")) db.exec("ALTER TABLE agents ADD COLUMN templateVersion TEXT");
+if (!agentCols.includes("templateUpdateDismissedVersion")) db.exec("ALTER TABLE agents ADD COLUMN templateUpdateDismissedVersion TEXT");
+if (!agentCols.includes("templateLastSyncAt")) db.exec("ALTER TABLE agents ADD COLUMN templateLastSyncAt TEXT");
+db.exec(`CREATE TABLE IF NOT EXISTS agent_template_sync_log (
+  id TEXT PRIMARY KEY, agentId TEXT NOT NULL, userId TEXT, templateId TEXT,
+  fromVersion TEXT, toVersion TEXT, action TEXT NOT NULL, createdAt TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_template_sync_log_agent ON agent_template_sync_log(agentId, createdAt);`);
 
 const execCols = db.prepare("PRAGMA table_info(tool_executions)").all().map((c) => c.name);
 if (!execCols.includes("agentId")) db.exec("ALTER TABLE tool_executions ADD COLUMN agentId TEXT");

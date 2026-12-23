@@ -28,6 +28,13 @@ export default function AgentBuilder() {
   };
   useEffect(loadTemplateSync, [id]);
 
+  const keepMine = async () => {
+    setSyncing(true);
+    try { setTemplateSync(await api.post(`/agent-library/agents/${id}/template-sync/keep`, {})); }
+    catch (err) { setError(err.message); }
+    finally { setSyncing(false); }
+  };
+
   // force=true only after the user has confirmed they want to overwrite
   // their own hand edits — the first attempt always goes through without
   // it, so a real edit never gets silently discarded.
@@ -101,20 +108,31 @@ export default function AgentBuilder() {
         <p className="mt-1 text-muted">{id ? "Update this agent's behavior and enabled skills." : "Define how your agent behaves and what it can do."}</p>
       </div>
 
-      {templateSync?.fromTemplate && templateSync.updateAvailable && (
-        <Card className="flex items-center justify-between gap-4 border-accent/40 bg-accent/5 p-4">
-          <div>
-            <div className="text-sm font-medium">An update is available for this agent</div>
-            <p className="mt-0.5 text-xs text-muted">
-              {templateSync.templateRemoved
-                ? "The template this was installed from no longer exists."
-                : `"${templateSync.templateName}" has been improved since this agent was installed or last updated.${templateSync.customized ? " Note: you've edited this agent's instructions since then." : ""}`}
-            </p>
-          </div>
+      {templateSync?.fromTemplate && templateSync.updateAvailable && !templateSync.updateDismissed && (
+        <Card className="space-y-3 border-accent/40 bg-accent/5 p-4">
+          <div className="text-sm font-medium">An update is available for this agent</div>
+          <p className="text-xs text-muted">
+            {templateSync.templateRemoved
+              ? "The template this was installed from no longer exists."
+              : `"${templateSync.templateName}" has been improved since this agent was installed or last updated.${templateSync.customized ? " You've customized this agent's instructions, so nothing was changed automatically — your version is safe until you choose." : ""}`}
+          </p>
+          {templateSync.diffSummary && (
+            <div className="rounded-xl border border-line bg-surface p-3 text-xs text-muted">
+              <div>What's new: {templateSync.diffSummary.addedLines} line(s) added, {templateSync.diffSummary.removedLines} removed.</div>
+              {templateSync.diffSummary.preview.map((line, i) => (
+                <div key={i} className="mt-1 truncate" title={line}>+ {line}</div>
+              ))}
+            </div>
+          )}
           {!templateSync.templateRemoved && (
-            <Button variant="outline" onClick={() => updateFromTemplate(false)} disabled={syncing}>
-              {syncing ? "Updating…" : "Update to latest"}
-            </Button>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => updateFromTemplate(false)} disabled={syncing}>
+                {syncing ? "Updating…" : templateSync.customized ? "Apply update (replace mine)" : "Update to latest"}
+              </Button>
+              {templateSync.customized && (
+                <Button variant="ghost" onClick={keepMine} disabled={syncing}>Keep mine</Button>
+              )}
+            </div>
           )}
         </Card>
       )}
