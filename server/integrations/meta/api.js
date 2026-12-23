@@ -489,7 +489,7 @@ export async function listPagePosts(accessToken, pageId, limit = DEFAULT_RECENT_
 export function isMetaPermissionError(err) {
   if (!err) return false;
   if (err.code === 10 || err.code === 200) return true;
-  return /instagram_basic|pages_read_user_content|permission|not authorized|requires.*scope/i.test(err.message || "");
+  return /instagram_basic|permission|not authorized|requires.*scope/i.test(err.message || "");
 }
 
 function instagramIdentityReason(status, err) {

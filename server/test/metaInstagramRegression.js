@@ -59,17 +59,17 @@ await check("[IG scope] default (flag unset) requests exactly the base scopes �
   assert.deepEqual(url.searchParams.get("scope").split(","), BASE);
 });
 
-await check("[IG scope] META_INSTAGRAM_SCOPE_ENABLED=true adds instagram_basic + pages_read_user_content", () => {
+await check("[IG scope] META_INSTAGRAM_SCOPE_ENABLED=true adds instagram_basic only — never pages_read_user_content (invalid in console, breaks reconnect)", () => {
   assert.deepEqual(
     oauth.getRequestedScopes({ META_INSTAGRAM_SCOPE_ENABLED: "true" }),
-    [...BASE, "instagram_basic", "pages_read_user_content"]
+    [...BASE, "instagram_basic"]
   );
   process.env.META_INSTAGRAM_SCOPE_ENABLED = "true";
   try {
     const url = new URL(oauth.buildAuthorizationUrl("state-2"));
     const scopes = url.searchParams.get("scope").split(",");
     assert.ok(scopes.includes("instagram_basic"));
-    assert.ok(scopes.includes("pages_read_user_content"));
+    assert.ok(!scopes.includes("pages_read_user_content"), "pages_read_user_content must NEVER be requested — not in the app console use cases, Facebook rejects the whole reconnect");
     assert.equal(new Set(scopes).size, scopes.length, "no duplicate scopes");
   } finally {
     delete process.env.META_INSTAGRAM_SCOPE_ENABLED;
@@ -95,12 +95,12 @@ await check("[IG granted scopes] parseGrantedPermissions separates granted / dec
       { permission: "ads_management", status: "granted" },
       { permission: "instagram_basic", status: "declined" },
     ] },
-    [...BASE, "instagram_basic", "pages_read_user_content"]
+    [...BASE, "instagram_basic"]
   );
   assert.deepEqual(parsed.grantedScopes, ["ads_read", "ads_management"]);
   assert.deepEqual(parsed.declinedScopes, ["instagram_basic"]);
   assert.ok(parsed.missingScopes.includes("instagram_basic"));
-  assert.ok(parsed.missingScopes.includes("pages_read_user_content"));
+  assert.ok(!parsed.missingScopes.includes("pages_read_user_content"), "never requested, so never reported missing");
   assert.ok(!parsed.missingScopes.includes("ads_read"));
 });
 
@@ -119,7 +119,6 @@ await check("[IG granted scopes] OAuth callback exchange reads /me/permissions a
       return jsonResponse({ data: [
         ...BASE.map((permission) => ({ permission, status: "granted" })),
         { permission: "instagram_basic", status: "declined" },
-        { permission: "pages_read_user_content", status: "granted" },
       ] });
     }
     return jsonResponse({ error: { message: `unmocked ${u.pathname}` } }, 400);
@@ -129,7 +128,8 @@ await check("[IG granted scopes] OAuth callback exchange reads /me/permissions a
     assert.equal(result.accessToken, "long-lived-token");
     assert.equal(result.permissionsVerified, true);
     assert.ok(!result.scopes.includes("instagram_basic"), "declined scope must NOT be stored as granted");
-    assert.ok(result.scopes.includes("pages_read_user_content"));
+    assert.ok(result.scopes.includes("pages_read_engagement"), "base scopes still granted alongside the Instagram gate");
+    assert.ok(!result.requestedScopes.includes("pages_read_user_content"), "pages_read_user_content must never be requested");
     assert.deepEqual(result.declinedScopes, ["instagram_basic"]);
     assert.deepEqual(result.missingScopes, ["instagram_basic"]);
     assert.ok(result.requestedScopes.includes("instagram_basic"));

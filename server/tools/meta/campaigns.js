@@ -289,7 +289,7 @@ registerTool({
         hasMore,
       };
     } catch (err) {
-      const permissionRefusal = err.code === 10 || err.code === 200 || /instagram_basic|pages_read_user_content|permission/i.test(err.message || "");
+      const permissionRefusal = err.code === 10 || err.code === 200 || /instagram_basic|permission/i.test(err.message || "");
       return {
         instagramConnected: true, instagramUsername: identity.username || null, posts: [],
         instagramStatus: permissionRefusal ? "missing_scope" : "fetch_failed",
