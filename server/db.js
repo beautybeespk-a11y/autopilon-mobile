@@ -480,6 +480,7 @@ if (!userCols.includes("activeOrgId")) db.exec("ALTER TABLE users ADD COLUMN act
 if (!userCols.includes("isPlatformAdmin")) db.exec("ALTER TABLE users ADD COLUMN isPlatformAdmin INTEGER NOT NULL DEFAULT 0");
 if (!userCols.includes("stripeCustomerId")) db.exec("ALTER TABLE users ADD COLUMN stripeCustomerId TEXT"); // for personal Marketplace purchases — distinct from the per-org subscription customer
 if (!userCols.includes("onboardingCompletedAt")) db.exec("ALTER TABLE users ADD COLUMN onboardingCompletedAt TEXT"); // Phase 21 — NULL means the first-run onboarding flow hasn't been shown/finished yet
+if (!userCols.includes("onboardingDismissedAt")) db.exec("ALTER TABLE users ADD COLUMN onboardingDismissedAt TEXT"); // Onboarding checklist dismissed — respected forever, never re-shown
 // Closed-beta account creation (see routes/platformAdmin.js's POST /users) —
 // createdByAdmin marks a row inserted by an admin rather than through
 // public signup (still gated by PUBLIC_SIGNUP_ENABLED regardless — this

@@ -6,6 +6,7 @@ import {
 import { Card, Button } from "../components/ui/index.jsx";
 import { useAuth } from "../lib/auth.jsx";
 import { api } from "../lib/api.js";
+import OnboardingChecklist from "../components/OnboardingChecklist.jsx";
 
 function greeting() {
   const h = new Date().getHours();
@@ -50,6 +51,8 @@ export default function Dashboard() {
         <h1 className="font-display text-2xl font-semibold md:text-3xl">{greeting()}, {user?.name?.split(" ")[0]}</h1>
         <p className="mt-1 text-muted">Your AI workspace is ready.</p>
       </div>
+
+      <OnboardingChecklist />
 
       {/* AI quick prompt */}
       <Card className="aurora overflow-hidden p-6">

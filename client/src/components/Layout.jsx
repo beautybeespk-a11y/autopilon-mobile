@@ -1,23 +1,16 @@
-import { useState } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import Sidebar from "./Sidebar.jsx";
 import MobileNav from "./MobileNav.jsx";
 import Topbar from "./Topbar.jsx";
-import OnboardingFlow from "./OnboardingFlow.jsx";
-import { useAuth } from "../lib/auth.jsx";
 
 export default function Layout() {
-  const { user } = useAuth();
   const { pathname } = useLocation();
   // Chat is a full-bleed workspace (history flush to the app menu, thread
   // filling the rest, like Muse/ChatGPT); every other page keeps the
   // centred max-width column.
   const isChat = pathname === "/app/chat";
-  // Dismissed locally the instant the user finishes/skips, without waiting
-  // on a refetch of `user` — the backend call still happens (see
-  // OnboardingFlow's finish()), this just keeps the UI responsive.
-  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
-  const showOnboarding = user && !user.onboardingCompleted && !onboardingDismissed;
+  // Onboarding is the dashboard setup checklist (real-state, resumable),
+  // not a blocking modal — see components/OnboardingChecklist.jsx.
 
   return (
     <div className="flex h-full">
@@ -39,7 +32,6 @@ export default function Layout() {
           </main>
         )}
       </div>
-      {showOnboarding && <OnboardingFlow onDone={() => setOnboardingDismissed(true)} />}
     </div>
   );
 }

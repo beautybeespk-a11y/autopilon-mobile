@@ -99,7 +99,7 @@ function ManualConnectForm({ provider, onConnected, onCancel }) {
 // asking each time when more than one is connected. Only rendered once
 // Meta Ads is connected — nothing here duplicates or touches the
 // connect/disconnect OAuth flow above it.
-function MetaAdAccountSelector() {
+export function MetaAdAccountSelector({ onSaved } = {}) {
   const [accounts, setAccounts] = useState([]);
   const [defaultId, setDefaultId] = useState("");
   const [loaded, setLoaded] = useState(false);
@@ -124,6 +124,7 @@ function MetaAdAccountSelector() {
     setDefaultId(id); // optimistic — reverted below on failure
     try {
       await api.post("/integrations/meta/default-ad-account", { adAccountId: id || null });
+      onSaved?.();
     } catch (err) {
       setDefaultId(previous);
       setError(err.message);
@@ -157,7 +158,7 @@ function MetaAdAccountSelector() {
 // live (round 5): with no way to set a default Page, the Meta Ads Expert
 // planner re-guessed among multiple real Pages on every fresh conversation
 // and guessed wrong at least once.
-function MetaPageSelector() {
+export function MetaPageSelector({ onSaved } = {}) {
   const [pages, setPages] = useState([]);
   const [defaultId, setDefaultId] = useState("");
   const [loaded, setLoaded] = useState(false);
@@ -182,6 +183,7 @@ function MetaPageSelector() {
     setDefaultId(id); // optimistic — reverted below on failure
     try {
       await api.post("/integrations/meta/default-page", { pageId: id || null });
+      onSaved?.();
     } catch (err) {
       setDefaultId(previous);
       setError(err.message);
@@ -214,7 +216,7 @@ function MetaPageSelector() {
 // Phase 3 (scale/pause rules) — the user's own target cost per order.
 // Every business has its own number; the agent judges winners/losers
 // against this, asks once in chat if it is empty, and never assumes one.
-function MetaTargetCostPerOrder() {
+export function MetaTargetCostPerOrder({ onSaved } = {}) {
   const [value, setValue] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -233,6 +235,7 @@ function MetaTargetCostPerOrder() {
       const data = await api.post("/integrations/meta/target-cost-per-order", { targetCostPerOrder: value === "" ? null : Number(value) });
       setValue(data.targetCostPerOrder ?? "");
       setSaved(true);
+      onSaved?.();
     } catch (err) {
       setError(err.message);
     } finally {

@@ -196,15 +196,23 @@ export default function Chat() {
 
   useEffect(() => {
     loadConversations();
+    // Deep link (onboarding first check-in, 9am push): ?agentId=&prompt=
+    // must open THAT agent and run the prompt with it — previously the
+    // prompt was sent before agents loaded, as plain chat with no tools.
+    const params = new URLSearchParams(location.search);
+    const deepAgentId = params.get("agentId");
+    const deepPrompt = params.get("prompt") || location.state?.prompt;
     api.get("/agents").then((list) => {
       setAgents(list);
+      const chosen = deepAgentId && list.some((a) => a.id === deepAgentId) ? deepAgentId : null;
+      if (chosen) setAgentId(chosen);
       // Default to the user's first agent (so tools are available out of the
       // box) rather than silently landing on the no-agent/no-tools option.
       // Not if a conversation was opened meanwhile: opening adopts its
       // agent (or plain for a dead/plain chat) and must not be overridden.
-      if (list.length && !agentId && !activeIdRef.current) setAgentId(list[0].id);
-    }).catch(() => {});
-    if (location.state?.prompt) send(location.state.prompt);
+      else if (list.length && !agentId && !activeIdRef.current) setAgentId(list[0].id);
+      if (deepPrompt) send(deepPrompt, chosen || undefined);
+    }).catch(() => { if (deepPrompt) send(deepPrompt); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -357,7 +365,7 @@ export default function Chat() {
     recordingTimerRef.current = setInterval(() => setRecordingSeconds((s) => s + 1), 1000);
   };
 
-  const send = async (text) => {
+  const send = async (text, overrideAgentId) => {
     const content = (text ?? input).trim();
     const hasAttachment = Boolean(attachment);
     if ((!content && !hasAttachment) || sending) return;
@@ -374,7 +382,7 @@ export default function Chat() {
       : {};
     clearAttachment();
     try {
-      const d = await api.post("/chat/message", { conversationId: activeId, content, agentId: agentId || undefined, ...attachmentPayload });
+      const d = await api.post("/chat/message", { conversationId: activeId, content, agentId: overrideAgentId || agentId || undefined, ...attachmentPayload });
       setActiveId(d.conversationId);
       // Adopt exactly what the server resolved: a fallback to the
       // conversation's agent, a rebind to a newly picked one, or plain
