@@ -26,6 +26,7 @@ import * as wc from "../../integrations/woocommerce/api.js";
 import * as shopify from "../../integrations/shopify/api.js";
 import { trace } from "./diagnostics.js";
 import { findBestProductMatch, scoreAllProductsAgainstText, distinctiveTokens } from "./productMatching.js";
+import { sourcedPriceInfo, contentPriceInfo, parsePriceAmount } from "./priceGrounding.js";
 
 // Stream A — was 12, which is the SAME bug class as the 5-post cap:
 // matchLinkedProduct() (below) and parseRequestedProduct()
@@ -163,7 +164,7 @@ async function gatherCommerce(userId) {
     const products = productsResult.value;
     const categories = (categoriesResult.value || []).map((c) => c.name);
     const sampleProducts = products.slice(0, MAX_PRODUCTS).map((p) => ({
-      id: String(p.id), name: p.name, price: p.price, category: p.categories?.[0]?.name || null,
+      id: String(p.id), name: p.name, price: parsePriceAmount(p.price), priceInfo: sourcedPriceInfo(p.price, "website"), category: p.categories?.[0]?.name || null,
       // For PRODUCT_IMAGE creative attach (creativeResolution.js) — the
       // same real fields the V1 woocommerce.list_products tool already
       // surfaces for meta.create_image_ad's imageUrl/link. shortDescription
@@ -174,7 +175,7 @@ async function gatherCommerce(userId) {
       permalink: p.permalink || null,
       shortDescription: stripHtmlAndTruncate(p.short_description, PRODUCT_TEXT_EXCERPT_LENGTH),
     }));
-    const prices = sampleProducts.map((p) => Number(p.price)).filter((n) => !Number.isNaN(n));
+    const prices = sampleProducts.map((p) => p.price).filter((n) => typeof n === "number");
     const countryResult = await attempt(() => wc.getStoreCountry(m.siteUrl, m.consumerKey, accessToken));
     const topSellersResult = await attempt(() => wc.getTopSellers(m.siteUrl, m.consumerKey, accessToken, "month"));
     return {
@@ -222,12 +223,12 @@ async function gatherCommerce(userId) {
   // API fields, never guessed), the same URL shape every Shopify store
   // resolves regardless of a custom domain being layered on top.
   const sampleProducts = products.slice(0, MAX_PRODUCTS).map((p) => ({
-    id: String(p.id), name: p.title, price: p.variants?.[0]?.price || null, category: p.product_type || null,
+    id: String(p.id), name: p.title, price: parsePriceAmount(p.variants?.[0]?.price), priceInfo: sourcedPriceInfo(p.variants?.[0]?.price, "website"), category: p.product_type || null,
     imageUrl: p.images?.[0]?.src || null,
     permalink: p.handle ? `https://${m.shopDomain}/products/${p.handle}` : null,
     shortDescription: stripHtmlAndTruncate(p.body_html, PRODUCT_TEXT_EXCERPT_LENGTH),
   }));
-  const prices = sampleProducts.map((p) => Number(p.price)).filter((n) => !Number.isNaN(n));
+  const prices = sampleProducts.map((p) => p.price).filter((n) => typeof n === "number");
   const countryResult = await attempt(() => shopify.getStoreCountry(m.shopDomain, token));
   const topProductsResult = await attempt(() => shopify.getTopProducts(m.shopDomain, token, { sinceDays: 30, limit: 5 }));
   return {
@@ -482,7 +483,7 @@ const CAPTION_EXCERPT_LENGTH = 140;
 export function matchLinkedProduct(captionText, sampleProducts) {
   if (!captionText || !Array.isArray(sampleProducts) || !sampleProducts.length) return null;
   const match = findBestProductMatch(captionText, sampleProducts);
-  return match ? { name: match.name, price: match.price ?? null, category: match.category ?? null } : null;
+  return match ? { name: match.name, price: parsePriceAmount(match.price), priceInfo: sourcedPriceInfo(match.price, "website"), category: match.category ?? null } : null;
 }
 
 // Stream A — derives WHICH product the user is talking about, from their
@@ -574,7 +575,7 @@ export async function searchCatalogueForProduct(userId, userMessage) {
   const result = await attempt(() => wc.listProducts(m.siteUrl, m.consumerKey, accessToken, { search: keywords.join(" "), per_page: 10, orderby: "date", order: "desc" }));
   if (result.status !== "exists" || !Array.isArray(result.value)) return [];
   return result.value.map((p) => ({
-    id: String(p.id), name: p.name, price: p.price, category: p.categories?.[0]?.name || null,
+    id: String(p.id), name: p.name, price: parsePriceAmount(p.price), priceInfo: sourcedPriceInfo(p.price, "website"), category: p.categories?.[0]?.name || null,
     imageUrl: p.images?.[0]?.src || null,
     permalink: p.permalink || null,
     shortDescription: stripHtmlAndTruncate(p.short_description, PRODUCT_TEXT_EXCERPT_LENGTH),
@@ -668,6 +669,13 @@ function normalizeContentItem(platform, raw, sampleProducts) {
     reachImpressions: { status: "unavailable", reach: null, impressions: null },
     videoViews: { status: "unavailable", views: null },
     linkedProduct: matchLinkedProduct(captionText, sampleProducts),
+    // Completion 2 (Dec 23 2026 live invented-price bug): every post
+    // carries its OWN sourced price state — website price via the linked
+    // product, else the caption's stated price labelled as possibly
+    // stale, else explicitly "price not listed". The model is given the
+    // display string to quote verbatim; there is no blank left for it to
+    // fill with an invented uniform price.
+    priceInfo: contentPriceInfo({ caption: captionText, linkedProduct: matchLinkedProduct(captionText, sampleProducts) }),
     // A fetched post/Reel with a real permalink is the same object Meta's
     // own "Boost" flow would offer — the same condition meta.boost_post
     // already relies on (a real postId/permalink to attach as an ad).

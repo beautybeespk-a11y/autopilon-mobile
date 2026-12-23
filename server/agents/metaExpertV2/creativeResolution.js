@@ -31,6 +31,19 @@
 // executor can create the Campaign + Ad Set while honestly skipping the ad
 // attach, rather than silently pretending it's not needed.
 import { productNameMatchesText, findBestProductMatch } from "./productMatching.js";
+import { productPriceInfo, contentPriceInfo, notListedPriceInfo } from "./priceGrounding.js";
+
+// Completion 2: the ONLY price text a listing/confirmation may show —
+// the candidate's sourced display string, or "price not listed".
+// Candidates from an older snapshot without priceInfo are re-derived
+// deterministically from their own fields, never defaulted.
+function candidatePriceDisplay(c) {
+  if (c?.priceInfo?.display) return c.priceInfo.display;
+  if (c && ("caption" in c || "captionExcerpt" in c || "linkedProduct" in c)) {
+    return contentPriceInfo({ caption: c.caption ?? c.captionExcerpt, linkedProduct: c.linkedProduct }).display;
+  }
+  return productPriceInfo(c).display;
+}
 
 const OUT_OF_SCOPE_SOURCES = new Set(["GENERATED_IMAGE", "GENERATED_VIDEO", "USER_ATTACHED_MEDIA"]);
 
@@ -253,7 +266,7 @@ export function resolveCarouselSelection({ strategy, snapshot, priorCreative, co
     }
   }
 
-  const cards = chosenCandidates.map((c) => ({ productId: c.id, imageUrl: c.imageUrl, link: c.permalink, productName: c.name, price: c.price || null }));
+  const cards = chosenCandidates.map((c) => { const priceInfo = productPriceInfo(c); return { productId: c.id, imageUrl: c.imageUrl, link: c.permalink, productName: c.name, price: priceInfo.amount, priceInfo }; });
   return { ...empty, creative: { source: "PRODUCT_IMAGE", layout: "CAROUSEL", cards, defaultProposed } };
 }
 
@@ -271,7 +284,7 @@ export function formatCarouselCreativeLines(creative) {
       ? `Carousel cards (proposed — your ${creative.cards.length} most recently added products with a real image; no sales or engagement data exists yet to rank them, so recency is the rule used):`
       : `Carousel cards (${creative.cards.length}):`,
   ];
-  creative.cards.forEach((c, i) => lines.push(`  ${i + 1}) ${c.productName}${c.price ? ` — ${c.price}` : ""}`));
+  creative.cards.forEach((c, i) => lines.push(`  ${i + 1}) ${c.productName} — ${c.priceInfo?.display || candidatePriceDisplay(c)}`));
   return lines;
 }
 
@@ -609,7 +622,8 @@ function finalizeChosenCreative({ source, chosen, strategy, userMessage, empty, 
     if (!primaryText) {
       return { ...empty, needsPrimaryTextQuestion: true, resolvedProductForQuestion: chosen };
     }
-    return { ...empty, creative: { source, productId: chosen.id, imageUrl: chosen.imageUrl, link: chosen.permalink, productName: chosen.name, primaryText, primaryTextSource, provenance: resolvedProvenance } };
+    const priceInfo = productPriceInfo(chosen);
+    return { ...empty, creative: { source, productId: chosen.id, imageUrl: chosen.imageUrl, link: chosen.permalink, productName: chosen.name, price: priceInfo.amount, priceInfo, primaryText, primaryTextSource, provenance: resolvedProvenance } };
   }
   // Stream A — a resolved post creative now carries the facts the
   // executor must re-validate (P-A6) and the recommendation text must
@@ -623,7 +637,7 @@ function finalizeChosenCreative({ source, chosen, strategy, userMessage, empty, 
   // optional (see executor.js's back-compat rule).
   // Stream C — provenance (see the function header): how this creative was
   // resolved, so a later relabelling or stale reuse is detectable.
-  return { ...empty, creative: { source, contentId: chosen.id, postId: chosen.id, caption: chosen.caption ?? chosen.captionExcerpt ?? null, captionExcerpt: chosen.captionExcerpt || null, publishedDate: chosen.publishedDate || null, permalink: chosen.permalink || null, linkedProduct: chosen.linkedProduct || null, provenance: resolvedProvenance } };
+  return { ...empty, creative: { source, contentId: chosen.id, postId: chosen.id, caption: chosen.caption ?? chosen.captionExcerpt ?? null, captionExcerpt: chosen.captionExcerpt || null, publishedDate: chosen.publishedDate || null, permalink: chosen.permalink || null, linkedProduct: chosen.linkedProduct || null, priceInfo: chosen.priceInfo || contentPriceInfo({ caption: chosen.caption ?? chosen.captionExcerpt, linkedProduct: chosen.linkedProduct }), provenance: resolvedProvenance } };
 }
 
 // strategy: the normalized, merged strategy for THIS call — genuinely
@@ -1049,13 +1063,13 @@ export function formatCreativeCandidatesQuestion(source, candidates) {
   const parts = candidates.map((c, i) => {
     const n = i + 1;
     if (source === "PRODUCT_IMAGE") {
-      return `${n}) "${c.name}" (id ${c.id}${c.price ? `, ${c.price}` : ""})`;
+      return `${n}) "${c.name}" (id ${c.id}, ${candidatePriceDisplay(c)})`;
     }
     const excerpt = c.captionExcerpt ? `"${c.captionExcerpt}"` : "(no caption)";
     const engagementNote = c.engagement?.status === "exists"
       ? `${c.engagement.likes ?? 0} likes/${c.engagement.comments ?? 0} comments`
       : "no engagement data available";
-    return `${n}) ${excerpt} (id ${c.id}, posted ${c.publishedDate || "unknown date"}, ${engagementNote})`;
+    return `${n}) ${excerpt} (id ${c.id}, posted ${c.publishedDate || "unknown date"}, ${engagementNote}, ${candidatePriceDisplay(c)}${c.permalink ? `, ${c.permalink}` : ""})`;
   });
   return `Which ${label} should I use as the ad's creative? ${parts.join(" ")} — reply with the number, or describe which one.`;
 }
@@ -1087,10 +1101,10 @@ export function formatCreativeConfirmationQuestion(source, candidate, totalCandi
     ? ` Reply "yes" to confirm, say "show me the other options" to see all ${totalCandidates} real candidates, or tell me which one you actually meant.`
     : ` Reply "yes" to confirm, or tell me which one you actually meant.`;
   if (source === "PRODUCT_IMAGE") {
-    return `To confirm — you'd like to use "${candidate.name}" (id ${candidate.id}${candidate.price ? `, ${candidate.price}` : ""}) as the ad's creative.${seeOthers}`;
+    return `To confirm — you'd like to use "${candidate.name}" (id ${candidate.id}, ${candidatePriceDisplay(candidate)}) as the ad's creative.${seeOthers}`;
   }
   const excerpt = candidate.captionExcerpt ? `"${candidate.captionExcerpt}"` : "(no caption)";
-  return `To confirm — you'd like to use this ${label} as the ad's creative: ${excerpt} (posted ${candidate.publishedDate || "unknown date"}).${seeOthers}`;
+  return `To confirm — you'd like to use this ${label} as the ad's creative: ${excerpt} (posted ${candidate.publishedDate || "unknown date"}, ${candidatePriceDisplay(candidate)}${candidate.permalink ? `, ${candidate.permalink}` : ""}).${seeOthers}`;
 }
 
 // Stream A — the question asked when a real product was named but NO

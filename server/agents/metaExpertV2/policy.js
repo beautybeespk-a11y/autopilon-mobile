@@ -11,6 +11,7 @@
 // but can be tuned independently via META_EXPERT_V2_MAX_*.
 import crypto from "node:crypto";
 import { parseRequestedProduct, postMatchesProduct } from "./creativeResolution.js";
+import { findUnsourcedPriceClaims, snapshotSourcedPriceAmounts, snapshotSourcedDiscountPercents, userStatedPriceAmounts, parsePriceAmount } from "./priceGrounding.js";
 
 export const MAX_SUGGESTED_DAILY_BUDGET =
   Number(process.env.META_EXPERT_V2_MAX_SUGGESTED_DAILY_BUDGET) ||
@@ -507,10 +508,18 @@ const OUTCOME_SALES_EVENT_LABEL = {
   LEAD: "lead conversions",
   COMPLETE_REGISTRATION: "registration conversions",
 };
+// Completion 2: backend-derived reasoning must never quote a price from
+// evidence_used — evidence is internal notes, and a price there may be
+// stale or from a store not connected in this scenario. Drop evidence
+// entries carrying a price/discount claim from derived prose entirely.
+function evidenceClauseWithoutPriceClaims(strategy) {
+  const safe = (Array.isArray(strategy.evidence_used) ? strategy.evidence_used : [])
+    .filter((e) => typeof e === "string" && !findUnsourcedPriceClaims(e, {}).length
+      && !/(?:Rs\.?|PKR|₨)\s*[\d,]|\d[\d,]*\s*(?:Rs\.?|PKR|₨)/.test(e));
+  return safe.length ? ` — using ${safe.join("; ")}` : "";
+}
 export function repairSalesReasoningSummary(strategy) {
-  const evidenceClause = Array.isArray(strategy.evidence_used) && strategy.evidence_used.length
-    ? ` — using ${strategy.evidence_used.join("; ")}`
-    : "";
+  const evidenceClause = evidenceClauseWithoutPriceClaims(strategy);
   if (strategy.optimization_event === "PURCHASE") {
     return `This strategy is optimized to drive purchases, not just reach or clicks${evidenceClause}: the goal is a strong volume of completed purchases at an efficient cost-per-acquisition (CPA) and a healthy return on ad spend (ROAS), maximizing revenue and overall conversion efficiency.`;
   }
@@ -546,9 +555,7 @@ export function deriveReasoningSummaryIfMissing(strategy) {
   if (strategy.recommended_objective === "OUTCOME_SALES") {
     return { ...strategy, reasoning_summary: repairSalesReasoningSummary(strategy) };
   }
-  const evidenceClause = Array.isArray(strategy.evidence_used) && strategy.evidence_used.length
-    ? ` — using ${strategy.evidence_used.join("; ")}`
-    : "";
+  const evidenceClause = evidenceClauseWithoutPriceClaims(strategy);
   const label = OUTCOME_REASONING_FALLBACK_LABEL[strategy.recommended_objective] || "the stated business goal";
   return { ...strategy, reasoning_summary: `This strategy is built around ${label}${evidenceClause}.` };
 }
@@ -599,6 +606,41 @@ export function checkCreativeGroundingPolicy(strategy, snapshot) {
   return errors;
 }
 
+// Completion 2 (Dec 23 2026 live bug): the agent listed 5 real Instagram
+// posts and invented "Price: PKR 2500" for every one. The snapshot now
+// carries a sourced priceInfo per post/product ("price not listed" when
+// no source exists); this is the strategy-text half of the same rule —
+// any price or "% off" claim in the model's own prose (reasoning,
+// creative description, evidence, assumptions) must match a sourced
+// amount: snapshot website/caption prices, the user's own stated
+// amounts, or the strategy's own budget. Budgets/spend/CPA phrasing is
+// skipped inside findUnsourcedPriceClaims. A stale caption claim (e.g.
+// an old "70% off" the snapshot no longer sources) is rejected the same
+// way — if it is not in current sourced data, it does not go in ad copy.
+export function checkUnverifiedPriceClaimPolicy(strategy, snapshot, userMessage) {
+  const allowedAmounts = snapshotSourcedPriceAmounts(snapshot);
+  for (const amount of userStatedPriceAmounts(userMessage)) allowedAmounts.add(amount);
+  const budget = parsePriceAmount(strategy?.budget_daily);
+  if (budget !== null) allowedAmounts.add(budget);
+  const allowedDiscountPercents = snapshotSourcedDiscountPercents(snapshot);
+  // Customer-facing / ad-copy prose only. evidence_used/assumptions are
+  // internal working notes (never rendered to the user or sent to Meta),
+  // and fixtures legitimately carry catalogue evidence from a store that
+  // is not connected in that scenario — policing them would reject
+  // sound strategies over internal notes, not over a public claim.
+  const texts = [
+    strategy?.reasoning_summary,
+    strategy?.creative_strategy?.description,
+  ].filter((t) => typeof t === "string");
+  const claims = texts.flatMap((t) => findUnsourcedPriceClaims(t, { allowedAmounts, allowedDiscountPercents }));
+  if (!claims.length) return [];
+  const named = [...new Set(claims.map((c) => c.statedText))].join(", ");
+  return [{
+    field: "reasoning_summary",
+    message: `The strategy states a price/discount no current source backs (${named}). Never invent a price, discount, spec, or offer claim. Quote ONLY a sourced price from the snapshot (each post/product carries priceInfo with its source labelled — website price, or caption price which may be outdated), or the exact amount the user stated. When priceInfo says "price not listed", say exactly that and ask the user for the price instead of filling one in. Remove or correct the unsourced claim.`,
+  }];
+}
+
 // Deterministic, non-LLM regeneration paired with checkCreativeGroundingPolicy
 // above — same "mechanical fix before validation" principle as
 // repairSalesReasoningSummary: when the ONLY problem is an unsupported
@@ -607,9 +649,7 @@ export function checkCreativeGroundingPolicy(strategy, snapshot) {
 // generation attempt on a rejection it can't actually fix with more facts
 // (the facts genuinely don't exist).
 export function repairCreativeReasoningForMissingEvidence(strategy) {
-  const evidenceClause = Array.isArray(strategy.evidence_used) && strategy.evidence_used.length
-    ? ` — using ${strategy.evidence_used.join("; ")}`
-    : "";
+  const evidenceClause = evidenceClauseWithoutPriceClaims(strategy);
   return `Based on content relevance and format${evidenceClause}, this is the most suitable existing creative to use right now. No real engagement or performance data is currently available in the account to rank content by results, so this selection is based on recency, relevance, and format suitability rather than proven performance.`;
 }
 
