@@ -1,22 +1,30 @@
 import { Router } from "express";
-import db from "../db.js";
 import { requireAuth } from "../middleware.js";
+import {
+  getOnboardingChecklist, dismissOnboarding, completeOnboarding,
+} from "../orchestrator/onboardingChecklist.js";
 
 const router = Router();
 router.use(requireAuth);
 
-// Phase 21 — first-run onboarding state. Deliberately just one nullable
-// timestamp on users, not a separate multi-step-progress table: the guided
-// flow itself is client-driven (see OnboardingFlow.jsx), this is only
-// "has this user ever finished/skipped it."
+// First-10-minutes checklist, derived from real state (installed agent,
+// Meta connection, saved defaults, chat history) — see
+// orchestrator/onboardingChecklist.js. `completed` kept for older
+// clients that only read that field.
 router.get("/status", (req, res) => {
-  const row = db.prepare("SELECT onboardingCompletedAt FROM users WHERE id = ?").get(req.session.userId);
-  res.json({ completed: Boolean(row?.onboardingCompletedAt) });
+  const checklist = getOnboardingChecklist(req.session.userId);
+  if (!checklist) return res.status(404).json({ error: "User not found" });
+  res.json(checklist);
+});
+
+router.post("/dismiss", (req, res) => {
+  dismissOnboarding(req.session.userId);
+  res.json({ ok: true, ...getOnboardingChecklist(req.session.userId) });
 });
 
 router.post("/complete", (req, res) => {
-  db.prepare("UPDATE users SET onboardingCompletedAt = ? WHERE id = ?").run(new Date().toISOString(), req.session.userId);
-  res.json({ ok: true });
+  completeOnboarding(req.session.userId);
+  res.json({ ok: true, ...getOnboardingChecklist(req.session.userId) });
 });
 
 export default router;
