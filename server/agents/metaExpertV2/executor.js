@@ -419,7 +419,12 @@ async function attachCampaignCreative(stored, accessToken, adAccountId, adSetId,
       // must land on THAT product's own page, verified live: tapping card
       // N lands on product N's page, never a shared/parent link.
       childAttachments.push({
-        link: card.link, image_hash: hash, name: card.productName, description: card.price || "",
+        link: card.link, image_hash: hash, name: card.productName,
+        // Completion 2: card description is ad copy the public sees — a
+        // price goes there ONLY when sourced (website/catalogue), with
+        // its label stripped to the plain amount; "price not listed"
+        // cards carry no price text at all, never a placeholder.
+        description: card.priceInfo?.status === "sourced" ? `PKR ${card.priceInfo.amount.toLocaleString("en-US")}` : "",
         call_to_action: strategy.cta ? { type: strategy.cta, value: { link: card.link } } : undefined,
       });
     }

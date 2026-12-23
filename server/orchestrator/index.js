@@ -19,6 +19,7 @@ import { reviseStrategy as reviseStrategyV2 } from "../agents/metaExpertV2/strat
 import { deriveBudgetFromUserMessageIfMissing } from "../agents/metaExpertV2/strategySchema.js";
 import { matchCreativeCandidateId, messageAffirmsPendingCreative, messageRequestsCreativeOptionsList, messageIsBareCreativeAffirmation } from "../agents/metaExpertV2/creativeResolution.js";
 import { distinctiveTokens } from "../agents/metaExpertV2/productMatching.js";
+import { findUnsourcedPriceClaims, snapshotSourcedPriceAmounts, snapshotSourcedDiscountPercents, parsePriceAmount } from "../agents/metaExpertV2/priceGrounding.js";
 import { requireValidToken } from "../integrations/manager.js";
 import { gatherBusinessSnapshot, resolveNamedProductForCreativeAnswer } from "../agents/metaExpertV2/businessSnapshot.js";
 
@@ -774,7 +775,7 @@ function formatPriceLike(originalNumeric, value) {
 // matched text and its index, so the fallback can rewrite them in place.
 function findRecommendationPriceMismatches(message, sampleProducts) {
   const products = (Array.isArray(sampleProducts) ? sampleProducts : [])
-    .filter((p) => p && typeof p.name === "string" && p.name.trim() && Number.isFinite(Number(p.price)));
+    .filter((p) => p && typeof p.name === "string" && p.name.trim() && parsePriceAmount(p.price) !== null);
   if (!products.length || typeof message !== "string" || !message) return [];
   const mentionsByProduct = products.map((product) => ({
     product,
@@ -834,12 +835,39 @@ function findRecommendationPriceMismatches(message, sampleProducts) {
   return mismatches;
 }
 
+// Completion 2 (Dec 23 2026): the attributed-mismatch scan above fails
+// open exactly where the live invented-price bug lived — posts whose
+// product is not in sampleProducts (or has no price) got a uniform
+// invented "Price: PKR 2500" each, attributable to nothing. Second scan:
+// ANY price/discount claim in the reply that no sourced amount in this
+// turn's snapshot backs (website/caption priceInfo) is unsourced.
+// Budget/spend/CPA phrasing is skipped inside findUnsourcedPriceClaims.
+function findUnsourcedReplyPriceClaims(message, latestSnapshotResult, attributedMismatches) {
+  const hasSnapshotFacts = Boolean(
+    latestSnapshotResult?.business?.sampleProducts?.length
+    || latestSnapshotResult?.recentContent?.facebookPosts?.items?.length
+    || latestSnapshotResult?.recentContent?.instagramPosts?.items?.length
+  );
+  if (!hasSnapshotFacts) return [];
+  const attributedIndexes = new Set(attributedMismatches.map((m) => m.index));
+  return findUnsourcedPriceClaims(message, {
+    allowedAmounts: snapshotSourcedPriceAmounts(latestSnapshotResult),
+    allowedDiscountPercents: snapshotSourcedDiscountPercents(latestSnapshotResult),
+  }).filter((c) => !attributedIndexes.has(c.index));
+}
+
 export function checkRecommendationPriceMismatchGate({ decision, hasV2Tools, latestSnapshotResult }) {
   if (!hasV2Tools || decision.type !== "final" || typeof decision.message !== "string") return null;
   const sampleProducts = latestSnapshotResult?.business?.sampleProducts;
-  if (!Array.isArray(sampleProducts) || !sampleProducts.length) return null;
-  const mismatches = findRecommendationPriceMismatches(decision.message, sampleProducts);
-  if (!mismatches.length) return null;
+  const mismatches = Array.isArray(sampleProducts) && sampleProducts.length
+    ? findRecommendationPriceMismatches(decision.message, sampleProducts)
+    : [];
+  const unsourced = findUnsourcedReplyPriceClaims(decision.message, latestSnapshotResult, mismatches);
+  if (!mismatches.length && !unsourced.length) return null;
+  if (!mismatches.length) {
+    const named = [...new Set(unsourced.map((c) => c.statedText))].join(", ");
+    return `Your reply states a price/discount no source in this turn's snapshot backs (${named}). Never invent a price or offer claim — a uniform price across different posts/products is invention, not data. Quote ONLY each item's priceInfo.display from meta_expert_v2.get_business_snapshot (website price, or caption price labelled as possibly outdated). When priceInfo says "price not listed", write exactly that and ask the user for the price. Rewrite the reply with sourced prices only.`;
+  }
   const lines = mismatches.map((m) => `  - ${m.productName}: you wrote ${m.statedText} — the live store price is ${m.correctedText}`).join("\n");
   const correct = [...new Map(mismatches.map((m) => [m.productName, m])).values()]
     .map((m) => `${m.productName} ${m.correctedText}`)
@@ -852,12 +880,21 @@ export function checkRecommendationPriceMismatchGate({ decision, hasV2Tools, lat
 // by rewriting the wrong numbers in place, so the user still gets the
 // recommendation — with the live prices — instead of a refusal.
 function formatVerifiedPricesReply(decision, latestSnapshotResult) {
+  if (typeof decision?.message !== "string") return null;
   const sampleProducts = latestSnapshotResult?.business?.sampleProducts;
-  if (!Array.isArray(sampleProducts) || !sampleProducts.length || typeof decision?.message !== "string") return null;
-  const mismatches = findRecommendationPriceMismatches(decision.message, sampleProducts);
-  if (!mismatches.length) return null;
+  const mismatches = Array.isArray(sampleProducts) && sampleProducts.length
+    ? findRecommendationPriceMismatches(decision.message, sampleProducts)
+    : [];
+  const unsourced = findUnsourcedReplyPriceClaims(decision.message, latestSnapshotResult, mismatches);
+  if (!mismatches.length && !unsourced.length) return null;
+  const rewrites = [
+    ...mismatches.map((m) => ({ index: m.index, statedText: m.statedText, correctedText: m.correctedText })),
+    // Unsourced price -> the honest state, in place; unsourced discount
+    // claim -> removed as a claim, never replaced with another number.
+    ...unsourced.map((c) => ({ index: c.index, statedText: c.statedText, correctedText: c.kind === "price" ? "price not listed" : "discount not verified" })),
+  ];
   let corrected = decision.message;
-  for (const m of [...mismatches].sort((a, b) => b.index - a.index)) {
+  for (const m of rewrites.sort((a, b) => b.index - a.index)) {
     corrected = corrected.slice(0, m.index) + m.correctedText + corrected.slice(m.index + m.statedText.length);
   }
   return corrected;
@@ -2167,7 +2204,11 @@ const MAX_CLAIMED_REVISION_NUDGES = 1;
 // openCreativeQuestion is the question text captured at the START of the turn
 // (before any pre-loop/model call could resolve it away); creativeResolvedThisTurn
 // is true when the active strategy's creative appeared or changed during the turn.
-function checkSelfAnsweredCreativeGate({ pendingAnswer, reviseCalledThisTurn, creativeResolvedThisTurn, openCreativeQuestion, hasPendingCreativeNow, pendingCreativeJustAutoConfirmedThisTurn, pendingCreativeAffirmedByUserThisTurn }) {
+function checkSelfAnsweredCreativeGate({ pendingAnswer, reviseCalledThisTurn, creativeResolvedThisTurn, openCreativeQuestion, hasPendingCreativeNow, pendingCreativeJustAutoConfirmedThisTurn, pendingCreativeAffirmedByUserThisTurn, creativeResolvedByNamePreLoop }) {
+  // Round 59 name-based answer: the user DID answer, by naming a real
+  // catalogue product the dispatcher claim cannot see — the pre-loop
+  // resolved it from their own words, never a model self-answer.
+  if (creativeResolvedByNamePreLoop) return null;
   if (pendingCreativeJustAutoConfirmedThisTurn) return null;
   // Test-stage fix (round 41 compound): a pending creative can be promoted
   // by ANOTHER pre-loop's revise — the budget revise's own
@@ -2221,7 +2262,7 @@ function checkStoredRecommendationFidelityGate(activeStrategy, decisionMessage) 
   }
   // Destination URL: value is the URL itself. Only checked when the reply
   // mentions links/URLs at all and one is set.
-  if (storedLines[2] && strategy.destination_url && /url|link|website|destination/i.test(decisionMessage)) {
+  if (storedLines[2] && strategy.destination_url && /url|link|destination|website(?! price)/i.test(decisionMessage)) {
     if (!decisionMessage.includes(strategy.destination_url)) missing.push(storedLines[2]);
   }
   return missing.length ? missing : null;
@@ -2421,6 +2462,7 @@ export async function orchestrate({ userId, agentId, conversationId, userMessage
   // branch compares against this.
   const creativeContentIdBeforeTurn = activeStrategyAtTurnStart?.resolvedAssets?.creative?.contentId
     || activeStrategyAtTurnStart?.resolvedAssets?.creative?.productId || null;
+  let creativeResolvedByNamePreLoop = false;
   const openCreativeQuestionAtTurnStart = (activeStrategyAtTurnStart?.strategy?.unresolved_questions || [])
     .find((q) => (q.startsWith("Which ") && q.includes("should I use as the ad's creative?")) || q.startsWith("To confirm — you'd like to use")) || null;
 
@@ -2538,6 +2580,7 @@ export async function orchestrate({ userId, agentId, conversationId, userMessage
           });
           if (revised.ok) {
             otherFieldAutoRevisedThisTurn = true;
+            creativeResolvedByNamePreLoop = true;
             trace.push(traceStep("tool", "Auto-saved the creative you just chose (meta_expert_v2.revise_strategy)", "done"));
             toolResults.push({ toolName: "meta_expert_v2.revise_strategy", result: { valid: true, strategyId: revised.strategyId, recommendationText: revised.recommendationText } });
             // Same append-in-place pattern as the pre-loop above — the
@@ -3791,7 +3834,7 @@ export async function orchestrate({ userId, agentId, conversationId, userMessage
       const selfAnsweredQuestion = hasV2Tools ? checkSelfAnsweredCreativeGate({
         pendingAnswer, reviseCalledThisTurn, creativeResolvedThisTurn,
         openCreativeQuestion: openCreativeQuestionAtTurnStart, hasPendingCreativeNow,
-        pendingCreativeJustAutoConfirmedThisTurn, pendingCreativeAffirmedByUserThisTurn,
+        pendingCreativeJustAutoConfirmedThisTurn, pendingCreativeAffirmedByUserThisTurn, creativeResolvedByNamePreLoop,
       }) : null;
       if (selfAnsweredQuestion && typeof decision.message === "string" && !CREATIVE_QUESTION_ANCHOR_PATTERN.test(decision.message)) {
         if (selfAnsweredCreativeNudges < MAX_SELF_ANSWERED_CREATIVE_NUDGES) {

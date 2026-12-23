@@ -4029,7 +4029,7 @@ async function run() {
         requestedChanges: { content_selector: { position: 3 } }, userMessage: "3.",
       });
       assert.equal(confirmed.ok, true, JSON.stringify(confirmed.unresolved));
-      assert.deepEqual(confirmed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_3", postId: "111_3", caption: "Behind the scenes at the studio", captionExcerpt: "Behind the scenes at the studio", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/3", linkedProduct: null, provenance: { kind: "user_pick_verified", verifiedAgainstUserMessage: true } });
+      assert.deepEqual(confirmed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_3", postId: "111_3", caption: "Behind the scenes at the studio", captionExcerpt: "Behind the scenes at the studio", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/3", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "user_pick_verified", verifiedAgainstUserMessage: true } });
       assert.deepEqual(confirmed.strategy.unresolved_questions, []);
 
       // Approve and execute — the campaign is created for real.
@@ -4052,7 +4052,7 @@ async function run() {
       assert.equal(revised.strategy.age_max, 45);
       // The actual bug: the creative must survive, and the candidate
       // question must never come back.
-      assert.deepEqual(revised.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_3", postId: "111_3", caption: "Behind the scenes at the studio", captionExcerpt: "Behind the scenes at the studio", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/3", linkedProduct: null, provenance: { kind: "reused_from_prior", verifiedAgainstUserMessage: true } }, "the already-confirmed creative must survive an unrelated targeting revision — never silently re-derived");
+      assert.deepEqual(revised.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_3", postId: "111_3", caption: "Behind the scenes at the studio", captionExcerpt: "Behind the scenes at the studio", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/3", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "reused_from_prior", verifiedAgainstUserMessage: true } }, "the already-confirmed creative must survive an unrelated targeting revision — never silently re-derived");
       assert.ok(!revised.strategy.unresolved_questions.some((q) => q.startsWith("Which ")), `the candidate question must NEVER come back for an unrelated change: ${JSON.stringify(revised.strategy.unresolved_questions)}`);
       assert.equal(revised.resolved.creative.contentId, "111_3", "campaign mode's real content reference is resolved.creative.contentId — resolved.contentId itself is only ever populated for explicit_action mode");
 
@@ -4198,7 +4198,7 @@ async function run() {
         requestedChanges: { content_selector: { position: 3 } }, userMessage: "3.",
       });
       assert.equal(confirmed.ok, true, JSON.stringify(confirmed.unresolved));
-      assert.deepEqual(confirmed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_3", postId: "111_3", caption: "Behind the scenes at the studio", captionExcerpt: "Behind the scenes at the studio", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/3", linkedProduct: null, provenance: { kind: "user_pick_verified", verifiedAgainstUserMessage: true } });
+      assert.deepEqual(confirmed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_3", postId: "111_3", caption: "Behind the scenes at the studio", captionExcerpt: "Behind the scenes at the studio", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/3", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "user_pick_verified", verifiedAgainstUserMessage: true } });
       assert.equal(confirmed.strategy.budget_daily, 600);
 
       // The live-bug shape: instead of revise_strategy, the model calls
@@ -4222,7 +4222,7 @@ async function run() {
       assert.equal(rebuilt.strategy.age_min, 22);
       assert.equal(rebuilt.strategy.age_max, 45);
       // The actual fix: neither field the rebuild omitted was discarded.
-      assert.deepEqual(rebuilt.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_3", postId: "111_3", caption: "Behind the scenes at the studio", captionExcerpt: "Behind the scenes at the studio", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/3", linkedProduct: null, provenance: { kind: "reused_from_prior", verifiedAgainstUserMessage: true } }, "the already-confirmed creative must survive a build_strategy call, not just a revise_strategy call");
+      assert.deepEqual(rebuilt.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_3", postId: "111_3", caption: "Behind the scenes at the studio", captionExcerpt: "Behind the scenes at the studio", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/3", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "reused_from_prior", verifiedAgainstUserMessage: true } }, "the already-confirmed creative must survive a build_strategy call, not just a revise_strategy call");
       assert.equal(rebuilt.strategy.budget_daily, 600, "the already-given budget must survive a build_strategy call too");
       assert.ok(!rebuilt.strategy.unresolved_questions.some((q) => q.startsWith("Which ")), "the candidate question must never come back");
       const rebuiltRow = getStoredStrategy(userId, rebuilt.strategyId);
@@ -4259,7 +4259,7 @@ async function run() {
         userMessage: "can you please change the gender to female and age limit should be 22-45",
       });
       assert.equal(rebuilt.ok, true, JSON.stringify(rebuilt.unresolved));
-      assert.deepEqual(rebuilt.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_1", postId: "111_1", caption: "New Vitamin C Serum drop!", captionExcerpt: "New Vitamin C Serum drop!", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/1", linkedProduct: null, provenance: { kind: "reused_from_prior", verifiedAgainstUserMessage: true } }, "the creative must survive here too");
+      assert.deepEqual(rebuilt.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_1", postId: "111_1", caption: "New Vitamin C Serum drop!", captionExcerpt: "New Vitamin C Serum drop!", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/1", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "reused_from_prior", verifiedAgainstUserMessage: true } }, "the creative must survive here too");
 
       const gate = checkV2ExecutionApprovalGate({ userId, conversationId, userMessage: "approve" });
       assert.ok(gate, "execute_strategy must be blocked — this strategy revises an already-executed campaign");
@@ -5178,7 +5178,7 @@ async function run() {
       });
       assert.equal(corrected.ok, true, JSON.stringify(corrected.unresolved));
       const updated = getActiveStrategyForConversation(userId, conversationId);
-      assert.deepEqual(updated.resolvedAssets.creative, { source: "EXISTING_INSTAGRAM_POST", contentId: "179999999", postId: "179999999", caption: "New arrival! Vitamin C Serum now in stock.", captionExcerpt: "New arrival! Vitamin C Serum now in stock.", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://instagram.com/p/abc123/", linkedProduct: { name: "Vitamin C Serum", price: "1800", category: "Skincare" }, provenance: { kind: "single_candidate_auto", verifiedAgainstUserMessage: false } }, "must resolve against the real Instagram candidate");
+      assert.deepEqual(updated.resolvedAssets.creative, { source: "EXISTING_INSTAGRAM_POST", contentId: "179999999", postId: "179999999", caption: "New arrival! Vitamin C Serum now in stock.", captionExcerpt: "New arrival! Vitamin C Serum now in stock.", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://instagram.com/p/abc123/", linkedProduct: { name: "Vitamin C Serum", price: 1800, priceInfo: { status: "sourced", amount: 1800, source: "website", display: "PKR 1,800 (website price)" }, category: "Skincare" }, priceInfo: { status: "sourced", amount: 1800, source: "website", display: "PKR 1,800 (website price)" }, provenance: { kind: "single_candidate_auto", verifiedAgainstUserMessage: false } }, "must resolve against the real Instagram candidate");
     } finally {
       restoreFetch();
     }
@@ -5248,7 +5248,7 @@ async function run() {
       });
       assert.equal(corrected.ok, true, JSON.stringify(corrected.unresolved));
       const updated = getActiveStrategyForConversation(userId, conversationId);
-      assert.deepEqual(updated.resolvedAssets.creative, { source: "EXISTING_PAGE_POST", contentId: "111_1", postId: "111_1", caption: "New Vitamin C Serum drop!", captionExcerpt: "New Vitamin C Serum drop!", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/1", linkedProduct: { name: "Vitamin C Serum", price: "1800", category: "Skincare" }, provenance: { kind: "single_candidate_auto", verifiedAgainstUserMessage: false } });
+      assert.deepEqual(updated.resolvedAssets.creative, { source: "EXISTING_PAGE_POST", contentId: "111_1", postId: "111_1", caption: "New Vitamin C Serum drop!", captionExcerpt: "New Vitamin C Serum drop!", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/1", linkedProduct: { name: "Vitamin C Serum", price: 1800, priceInfo: { status: "sourced", amount: 1800, source: "website", display: "PKR 1,800 (website price)" }, category: "Skincare" }, priceInfo: { status: "sourced", amount: 1800, source: "website", display: "PKR 1,800 (website price)" }, provenance: { kind: "single_candidate_auto", verifiedAgainstUserMessage: false } });
     } finally {
       restoreFetch();
     }
@@ -5275,7 +5275,7 @@ async function run() {
         userMessage: "I want more sales on my website, use one of my facebook page posts as the ad",
       });
       assert.equal(corrected.ok, true, JSON.stringify(corrected.unresolved));
-      assert.deepEqual(corrected.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_1", postId: "111_1", caption: "New Vitamin C Serum drop!", captionExcerpt: "New Vitamin C Serum drop!", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/1", linkedProduct: { name: "Vitamin C Serum", price: "1800", category: "Skincare" }, provenance: { kind: "single_candidate_auto", verifiedAgainstUserMessage: false } });
+      assert.deepEqual(corrected.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_1", postId: "111_1", caption: "New Vitamin C Serum drop!", captionExcerpt: "New Vitamin C Serum drop!", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/1", linkedProduct: { name: "Vitamin C Serum", price: 1800, priceInfo: { status: "sourced", amount: 1800, source: "website", display: "PKR 1,800 (website price)" }, category: "Skincare" }, priceInfo: { status: "sourced", amount: 1800, source: "website", display: "PKR 1,800 (website price)" }, provenance: { kind: "single_candidate_auto", verifiedAgainstUserMessage: false } });
     } finally {
       restoreFetch();
     }
@@ -5883,7 +5883,7 @@ async function run() {
       });
       assert.equal(built.ok, true, JSON.stringify(built.unresolved));
       assert.deepEqual(built.strategy.unresolved_questions, [], "a single real candidate must auto-resolve, never ask");
-      assert.deepEqual(built.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_1", postId: "111_1", caption: "New Vitamin C Serum drop!", captionExcerpt: "New Vitamin C Serum drop!", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/1", linkedProduct: null, provenance: { kind: "single_candidate_auto", verifiedAgainstUserMessage: false } }, "the real, single candidate's real id must be resolved — never invented");
+      assert.deepEqual(built.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_1", postId: "111_1", caption: "New Vitamin C Serum drop!", captionExcerpt: "New Vitamin C Serum drop!", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/1", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "single_candidate_auto", verifiedAgainstUserMessage: false } }, "the real, single candidate's real id must be resolved — never invented");
     } finally {
       restoreFetch();
     }
@@ -5948,7 +5948,7 @@ async function run() {
         requestedChanges: { content_selector: { position: 2 } }, userMessage: "2.",
       });
       assert.equal(answered.ok, true, JSON.stringify(answered.unresolved));
-      assert.deepEqual(answered.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_2", postId: "111_2", caption: "Spring skincare routine tips", captionExcerpt: "Spring skincare routine tips", publishedDate: "2024-02-01T10:00:00+0000", permalink: "https://facebook.com/111/posts/2", linkedProduct: null, provenance: { kind: "user_pick_verified", verifiedAgainstUserMessage: true } }, "must resolve to the SPECIFIC candidate explicitly picked, id 111_2");
+      assert.deepEqual(answered.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_2", postId: "111_2", caption: "Spring skincare routine tips", captionExcerpt: "Spring skincare routine tips", publishedDate: "2024-02-01T10:00:00+0000", permalink: "https://facebook.com/111/posts/2", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "user_pick_verified", verifiedAgainstUserMessage: true } }, "must resolve to the SPECIFIC candidate explicitly picked, id 111_2");
       assert.deepEqual(answered.strategy.unresolved_questions, [], "resolving the ambiguity must clear the question");
 
       // A LATER, unrelated revision (budget only, no content_selector at
@@ -5960,7 +5960,7 @@ async function run() {
         requestedChanges: { budget_daily: 4000 }, userMessage: "Increase the budget to 4000.",
       });
       assert.equal(laterRevision.ok, true, JSON.stringify(laterRevision.unresolved));
-      assert.deepEqual(laterRevision.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_2", postId: "111_2", caption: "Spring skincare routine tips", captionExcerpt: "Spring skincare routine tips", publishedDate: "2024-02-01T10:00:00+0000", permalink: "https://facebook.com/111/posts/2", linkedProduct: null, provenance: { kind: "reused_from_prior", verifiedAgainstUserMessage: true } }, "the already-resolved creative must be reused verbatim, never re-derived or re-asked, across an unrelated revision");
+      assert.deepEqual(laterRevision.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_2", postId: "111_2", caption: "Spring skincare routine tips", captionExcerpt: "Spring skincare routine tips", publishedDate: "2024-02-01T10:00:00+0000", permalink: "https://facebook.com/111/posts/2", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "reused_from_prior", verifiedAgainstUserMessage: true } }, "the already-resolved creative must be reused verbatim, never re-derived or re-asked, across an unrelated revision");
       assert.deepEqual(laterRevision.strategy.unresolved_questions, [], "must not silently reintroduce the already-answered question");
     } finally {
       restoreFetch();
@@ -6067,7 +6067,7 @@ async function run() {
         requestedChanges: {}, userMessage: "yes",
       });
       assert.equal(confirmed.ok, true, JSON.stringify(confirmed.unresolved));
-      assert.deepEqual(confirmed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, provenance: { kind: "pending_affirmed", verifiedAgainstUserMessage: true } }, "an explicit affirmation must promote the exact pending pick");
+      assert.deepEqual(confirmed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "pending_affirmed", verifiedAgainstUserMessage: true } }, "an explicit affirmation must promote the exact pending pick");
       assert.equal(confirmed.resolved.pendingCreative, null, "must be cleared once promoted");
       assert.deepEqual(confirmed.strategy.unresolved_questions, [], "the confirmation question must clear once affirmed");
     } finally {
@@ -6109,7 +6109,7 @@ async function run() {
         requestedChanges: { content_selector: { position: 2 } }, userMessage: "2.",
       });
       assert.equal(resolved.ok, true, JSON.stringify(resolved.unresolved));
-      assert.deepEqual(resolved.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_2", postId: "111_2", caption: "Post number 2", captionExcerpt: "Post number 2", publishedDate: "2024-03-02T10:00:00+0000", permalink: "https://facebook.com/111/posts/2", linkedProduct: null, provenance: { kind: "user_pick_verified", verifiedAgainstUserMessage: true } }, "a fresh, independently-verified pick must supersede the stale pendingCreative outright");
+      assert.deepEqual(resolved.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_2", postId: "111_2", caption: "Post number 2", captionExcerpt: "Post number 2", publishedDate: "2024-03-02T10:00:00+0000", permalink: "https://facebook.com/111/posts/2", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "user_pick_verified", verifiedAgainstUserMessage: true } }, "a fresh, independently-verified pick must supersede the stale pendingCreative outright");
       assert.equal(resolved.resolved.pendingCreative, null, "the superseded pendingCreative must be cleared, never left dangling");
     } finally {
       restoreFetch();
@@ -6219,7 +6219,7 @@ async function run() {
       assert.ok(revise, `the auto-revise must dispatch a REAL revise_strategy call even though the model never called any tool itself: ${JSON.stringify(result.toolResults)}`);
 
       const active = getActiveStrategyForConversation(userId, conversationId);
-      assert.deepEqual(active?.resolvedAssets.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, provenance: { kind: "pending_affirmed", verifiedAgainstUserMessage: true } }, "the pending pick must actually be promoted to `creative` in storage, not just narrated");
+      assert.deepEqual(active?.resolvedAssets.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "pending_affirmed", verifiedAgainstUserMessage: true } }, "the pending pick must actually be promoted to `creative` in storage, not just narrated");
       assert.equal(active?.resolvedAssets.pendingCreative, null, "pendingCreative must be cleared once promoted");
       assert.ok(!active?.strategy.unresolved_questions.some((q) => q.startsWith("To confirm —")), "the confirmation question must be cleared");
     } finally {
@@ -6468,7 +6468,7 @@ async function run() {
         userId, conversationId, accessToken: `fake-meta-token-${userId}`, strategyId: afterGuess.strategyId,
         requestedChanges: { content_selector: { position: 2 } }, userMessage: "2.",
       });
-      assert.deepEqual(laterPick.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_2", postId: "111_2", caption: "Post number 2", captionExcerpt: "Post number 2", publishedDate: "2024-03-02T10:00:00+0000", permalink: "https://facebook.com/111/posts/2", linkedProduct: null, provenance: { kind: "user_pick_verified", verifiedAgainstUserMessage: true } }, "a genuinely verified pick on a LATER, different message must still resolve normally — the guard must not leak past its own turn");
+      assert.deepEqual(laterPick.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_2", postId: "111_2", caption: "Post number 2", captionExcerpt: "Post number 2", publishedDate: "2024-03-02T10:00:00+0000", permalink: "https://facebook.com/111/posts/2", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "user_pick_verified", verifiedAgainstUserMessage: true } }, "a genuinely verified pick on a LATER, different message must still resolve normally — the guard must not leak past its own turn");
     } finally {
       restoreFetch();
     }
@@ -6651,7 +6651,7 @@ async function run() {
       // instead of the promotion's own pending_affirmed. The verified
       // flag is preserved; the identity, budget, URL and cleared
       // questions below are the actual proof of promotion.
-      assert.deepEqual(active?.resolvedAssets.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, provenance: { kind: "reused_from_prior", verifiedAgainstUserMessage: true } }, "the pending pick must actually be promoted to `creative` — this is the exact field that stayed stuck in production");
+      assert.deepEqual(active?.resolvedAssets.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "reused_from_prior", verifiedAgainstUserMessage: true } }, "the pending pick must actually be promoted to `creative` — this is the exact field that stayed stuck in production");
       assert.equal(active?.resolvedAssets.pendingCreative, null, "pendingCreative must be cleared once promoted");
       assert.equal(active?.strategy.budget_daily, 800, "budget must also resolve from the SAME compound message");
       assert.ok(!active?.strategy.unresolved_questions.some((q) => q.startsWith("To confirm —") || q.startsWith("This campaign needs a destination website URL")), `no question from this compound message should remain open: ${JSON.stringify(active?.strategy.unresolved_questions)}`);
@@ -6686,7 +6686,7 @@ async function run() {
         requestedChanges: {}, userMessage: "sounds great, use the same post for this one too",
       });
       assert.equal(confirmed.ok, true, JSON.stringify(confirmed.unresolved));
-      assert.deepEqual(confirmed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_3", postId: "111_3", caption: "Post number 3", captionExcerpt: "Post number 3", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/3", linkedProduct: null, provenance: { kind: "pending_affirmed", verifiedAgainstUserMessage: true } }, "an embedded, subject-naming phrase must confirm the pending creative even though it's not the whole message");
+      assert.deepEqual(confirmed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_3", postId: "111_3", caption: "Post number 3", captionExcerpt: "Post number 3", publishedDate: "2024-03-03T10:00:00+0000", permalink: "https://facebook.com/111/posts/3", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "pending_affirmed", verifiedAgainstUserMessage: true } }, "an embedded, subject-naming phrase must confirm the pending creative even though it's not the whole message");
     } finally {
       restoreFetch();
     }
@@ -6804,7 +6804,7 @@ async function run() {
         userId, conversationId, accessToken: `fake-meta-token-${userId}`, strategyId: pending.strategyId,
         requestedChanges: {}, userMessage: "yes",
       });
-      assert.deepEqual(confirmed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, provenance: { kind: "pending_affirmed", verifiedAgainstUserMessage: true } }, "sanity: the creative must be confirmed going into the turn below");
+      assert.deepEqual(confirmed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "pending_affirmed", verifiedAgainstUserMessage: true } }, "sanity: the creative must be confirmed going into the turn below");
       assert.deepEqual(confirmed.strategy.unresolved_questions, [], "sanity: no open question going into the turn below");
 
       // The exact live shape: an UNRELATED revision that ALSO redundantly
@@ -6816,7 +6816,7 @@ async function run() {
         userMessage: "change the gender to female and age to 22-45",
       });
       assert.equal(unrelated.ok, true, JSON.stringify(unrelated.unresolved));
-      assert.deepEqual(unrelated.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, provenance: { kind: "reused_from_prior", verifiedAgainstUserMessage: true } }, "the already-confirmed creative must survive an unrelated revision, not revert to pendingCreative just because content_selector was redundantly restated");
+      assert.deepEqual(unrelated.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "reused_from_prior", verifiedAgainstUserMessage: true } }, "the already-confirmed creative must survive an unrelated revision, not revert to pendingCreative just because content_selector was redundantly restated");
       assert.equal(unrelated.resolved.pendingCreative, null);
       assert.deepEqual(unrelated.strategy.unresolved_questions, [], "the confirmation question must NOT re-open");
       assert.equal(unrelated.strategy.age_min, 22, "sanity: the actually-requested change must still take effect");
@@ -6853,7 +6853,7 @@ async function run() {
         userId, conversationId, accessToken: `fake-meta-token-${userId}`, strategyId: pending.strategyId,
         requestedChanges: {}, userMessage: "yes",
       });
-      assert.deepEqual(confirmed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, provenance: { kind: "pending_affirmed", verifiedAgainstUserMessage: true } }, "sanity");
+      assert.deepEqual(confirmed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "pending_affirmed", verifiedAgainstUserMessage: true } }, "sanity");
 
       // A DIFFERENT position, explicitly and verifiably named in the raw
       // message this turn — must still resolve to the NEW pick, not be
@@ -6863,7 +6863,7 @@ async function run() {
         requestedChanges: { content_selector: { position: 2 } }, userMessage: "actually use 2.",
       });
       assert.equal(changed.ok, true, JSON.stringify(changed.unresolved));
-      assert.deepEqual(changed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_2", postId: "111_2", caption: "Post number 2", captionExcerpt: "Post number 2", publishedDate: "2024-03-02T10:00:00+0000", permalink: "https://facebook.com/111/posts/2", linkedProduct: null, provenance: { kind: "user_pick_verified", verifiedAgainstUserMessage: true } }, "a genuinely different, message-verified pick must still take effect");
+      assert.deepEqual(changed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_2", postId: "111_2", caption: "Post number 2", captionExcerpt: "Post number 2", publishedDate: "2024-03-02T10:00:00+0000", permalink: "https://facebook.com/111/posts/2", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "user_pick_verified", verifiedAgainstUserMessage: true } }, "a genuinely different, message-verified pick must still take effect");
     } finally {
       restoreFetch();
     }
@@ -7706,8 +7706,8 @@ async function run() {
 
   await check("[round 60] the snapshot tool description tells the model to quote prices only from sampleProducts, never from captions", () => {
     const tool = getTool("meta_expert_v2.get_business_snapshot");
-    assert.ok(tool?.description?.includes("quote ONLY business.sampleProducts' price"), "the price rule must be in the tool description the model actually sees");
-    assert.ok(tool.description.includes("Post captions can carry stale prices"), "the description must say why captions can't be trusted for prices");
+    assert.ok(tool?.description?.includes("quote priceInfo.display verbatim"), "the price rule must be in the tool description the model actually sees");
+    assert.ok(tool.description.includes("caption price labelled possibly outdated"), "the description must label caption prices as possibly outdated");
   });
 
   await check("[round 60] the price gate trips on the EXACT live stale price (Huda at PKR 1700 vs live 1299) and passes the correct reply", () => {
@@ -7739,7 +7739,7 @@ async function run() {
     assert.equal(checkRecommendationPriceMismatchGate({ decision: { type: "final", message: "The Huda Beauty Liquid Matte Mousse costs PKR 1700." }, hasV2Tools: true, latestSnapshotResult: null }), null, "with no snapshot this turn there is nothing to verify against");
     assert.equal(checkRecommendationPriceMismatchGate({ decision: { type: "final", message: "The Huda Beauty Liquid Matte Mousse costs PKR 1700." }, hasV2Tools: true, latestSnapshotResult: {} }), null, "an empty snapshot must fail open, never flag");
     assert.equal(checkRecommendationPriceMismatchGate({ decision: { type: "final", message: "The Huda Beauty Liquid Matte Mousse costs PKR 1700." }, hasV2Tools: false, latestSnapshotResult: huda60Snapshot() }), null, "without V2 tools the gate never fires");
-    assert.equal(priceGate("The price is PKR 1700."), null, "a price with no product named near it cannot be attributed, so it fails open");
+    assert.ok(typeof priceGate("The price is PKR 1700.") === "string", "completion 2: an unattributed price no source backs is flagged, never fails open");
     assert.equal(checkRecommendationPriceMismatchGate({ decision: { type: "tool_call", toolName: "meta_expert_v2.get_business_snapshot", message: "The Huda Beauty Liquid Matte Mousse costs PKR 1700." }, hasV2Tools: true, latestSnapshotResult: huda60Snapshot() }), null, "only a final reply is ever gated");
   });
 
@@ -8467,7 +8467,7 @@ async function run() {
         requestedChanges: { content_selector: { position: 2 } }, userMessage: "2.",
       });
       assert.equal(answered.ok, true, JSON.stringify(answered.unresolved));
-      assert.deepEqual(answered.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_2", postId: "111_2", caption: "Spring skincare routine tips", captionExcerpt: "Spring skincare routine tips", publishedDate: "2024-02-01T10:00:00+0000", permalink: "https://facebook.com/111/posts/2", linkedProduct: null, provenance: { kind: "user_pick_verified", verifiedAgainstUserMessage: true } }, "sanity: position 2 resolved against the Facebook post list");
+      assert.deepEqual(answered.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_2", postId: "111_2", caption: "Spring skincare routine tips", captionExcerpt: "Spring skincare routine tips", publishedDate: "2024-02-01T10:00:00+0000", permalink: "https://facebook.com/111/posts/2", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "user_pick_verified", verifiedAgainstUserMessage: true } }, "sanity: position 2 resolved against the Facebook post list");
 
       // Switch source to PRODUCT_IMAGE — a COMPLETELY different candidate
       // list — WITHOUT sending a fresh content_selector. Before the fix,
@@ -10958,7 +10958,7 @@ async function run() {
       });
       assert.equal(built.ok, true, JSON.stringify(built.unresolved));
       assert.match(built.recommendationText, /Carousel cards \(proposed/i, "the stated default rule must reach the text the user actually approves");
-      assert.match(built.recommendationText, /1\) Product 1 — 1000/);
+      assert.match(built.recommendationText, /1\) Product 1 — PKR 1,000 \(website price\)/);
 
       const executed = await executeStrategy({ userId, conversationId, accessToken: `fake-meta-token-${userId}`, strategyId: built.strategyId, userMessage: "approve" });
       assert.equal(executed.creativeAttached, true, JSON.stringify(executed));
@@ -10976,7 +10976,7 @@ async function run() {
       assert.equal(children.length, 3);
       children.forEach((child, i) => {
         assert.equal(child.name, `Product ${i + 1}`);
-        assert.equal(child.description, `${1000 + i * 100}`);
+        assert.equal(child.description, `PKR ${(1000 + i * 100).toLocaleString("en-US")}`);
         assert.equal(child.link, `https://store.example.com/product/product-${i + 1}/`);
         assert.equal(child.image_hash, "fake-image-hash-1");
         // The third distinct call_to_action placement shape in this
@@ -14571,7 +14571,7 @@ async function run() {
         requestedChanges: {}, userMessage: "yes 1",
       });
       assert.equal(confirmed.ok, true, JSON.stringify(confirmed.unresolved));
-      assert.deepEqual(confirmed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, provenance: { kind: "pending_affirmed", verifiedAgainstUserMessage: true } }, "'yes 1' must promote the exact pending pick");
+      assert.deepEqual(confirmed.resolved.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "pending_affirmed", verifiedAgainstUserMessage: true } }, "'yes 1' must promote the exact pending pick");
       assert.equal(confirmed.resolved.pendingCreative, null, "must be cleared once promoted");
       assert.deepEqual(confirmed.strategy.unresolved_questions, [], "the confirmation question must clear once affirmed");
     } finally {
@@ -14622,7 +14622,7 @@ async function run() {
       assert.ok(revise, `the auto-revise must dispatch a REAL revise_strategy call even though the model never called any tool itself: ${JSON.stringify(result.toolResults)}`);
 
       const active = getActiveStrategyForConversation(userId, conversationId);
-      assert.deepEqual(active?.resolvedAssets.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, provenance: { kind: "pending_affirmed", verifiedAgainstUserMessage: true } }, "the pending pick must actually be promoted to `creative` in storage, not just narrated");
+      assert.deepEqual(active?.resolvedAssets.creative, { source: "EXISTING_PAGE_POST", contentId: "111_5", postId: "111_5", caption: "Post number 5", captionExcerpt: "Post number 5", publishedDate: "2024-03-05T10:00:00+0000", permalink: "https://facebook.com/111/posts/5", linkedProduct: null, priceInfo: { status: "not_listed", amount: null, source: null, display: "price not listed" }, provenance: { kind: "pending_affirmed", verifiedAgainstUserMessage: true } }, "the pending pick must actually be promoted to `creative` in storage, not just narrated");
       assert.equal(active?.resolvedAssets.pendingCreative, null, "pendingCreative must be cleared once promoted");
       assert.ok(!active?.strategy.unresolved_questions.some((q) => q.startsWith("To confirm —")), "the confirmation question must be cleared");
     } finally {

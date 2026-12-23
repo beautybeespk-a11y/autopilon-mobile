@@ -24,7 +24,7 @@ import {
   repairSalesReasoningSummary, checkCreativeGroundingPolicy, repairCreativeReasoningForMissingEvidence,
   checkCreativeSourceAvailabilityPolicy, deriveReasoningSummaryIfMissing,
   checkLiteralCreativeSourceSubstitutionPolicy, repairCreativeDescriptionForUnavailableLiteralSource,
-  checkCreativeProductMatchPolicy,
+  checkCreativeProductMatchPolicy, checkUnverifiedPriceClaimPolicy,
   checkExplicitActionModeMisroutePolicy, userMessageContainsUrl,
   fingerprintStrategy, materialFingerprintStrategy,
 } from "./policy.js";
@@ -333,10 +333,10 @@ function formatCreativeLine(strategy, creative) {
     // time only; the stored caption is untouched.
     const caption = creative.captionExcerpt ? `"${stripMarkdownForDisplay(creative.captionExcerpt)}"` : "(no caption)";
     const date = creative.publishedDate ? `, posted ${creative.publishedDate}` : "";
-    return `Creative: ${label} ${caption} (id ${creative.contentId}${date})`;
+    return `Creative: ${label} ${caption} (id ${creative.contentId}${date}, ${creative.priceInfo?.display || "price not listed"}${creative.permalink ? `, ${creative.permalink}` : ""})`;
   }
   if (creative.source === "PRODUCT_IMAGE" && creative.layout !== "CAROUSEL") {
-    return `Creative: Product image "${creative.productName || "unknown product"}" (id ${creative.productId || creative.contentId || "unknown"}${creative.price ? `, ${creative.price}` : ""})`;
+    return `Creative: Product image "${creative.productName || "unknown product"}" (id ${creative.productId || creative.contentId || "unknown"}, ${creative.priceInfo?.display || "price not listed"})`;
   }
   if (creative.layout === "CAROUSEL") return "Creative: Carousel — see card list below.";
   return `Creative: ${stripMarkdownForDisplay(strategy.creative_strategy?.description || creative.source)}`;
@@ -382,6 +382,7 @@ function formatRecommendation(strategy, names, resolved, creative, opts = {}) {
       `Campaign: ${campaignNameForStrategy(strategy)}`,
       `Ad Account: ${assetSummaryValue(names.adAccountName, resolved?.adAccountId, "(not resolved)")}`,
       `Facebook Page: ${assetSummaryValue(names.pageName, resolved?.pageId, "(not resolved)")}`,
+      ...(names.instagramUsername ? [`Instagram: @${names.instagramUsername}`] : resolved?.instagramId ? [`Instagram: connected (id ${resolved.instagramId})`] : []),
       `Pixel: ${pixelSummaryValue(opts.pixelState || { pixelName: names.pixelName, pixelId: resolved?.pixelId, anyPixelExists: Boolean(resolved?.pixelId), pixelAmbiguous: false })}`,
       `Destination URL: ${strategy.destination_url || "(not set)"}`,
       formatCreativeLine(strategy, creative),
@@ -1467,6 +1468,7 @@ async function runBuildOrRevise({ userId, conversationId, accessToken, requested
     // strategy fields.
     ...checkCreativeProductMatchPolicy(normalized, userMessage, snapshot, creativeResolution.creative, modelAssertedCreative),
   ];
+  const priceClaimErrors = checkUnverifiedPriceClaimPolicy(normalized, snapshot, userMessage);
   const audienceErrors = checkAudienceQualityPolicy(normalized, businessSignals);
   const budgetErrors = checkBudgetPolicy(normalized);
   const revisionErrors = priorStored ? checkRevisionSubstantive({ priorStrategy: priorStored.strategy, newStrategy: normalized, requestedChanges }) : [];
@@ -1487,7 +1489,7 @@ async function runBuildOrRevise({ userId, conversationId, accessToken, requested
   // BOTH simultaneously is returned as a real (double) rejection instead —
   // that reasoning_summary needs actual attention, not a mechanical patch.
   const baseChecksClean = !resolutionErrors.length && !contextual.errors.length &&
-    !goalErrors.length && !audienceErrors.length && !budgetErrors.length && !revisionErrors.length && !creativeSourceErrors.length;
+    !goalErrors.length && !audienceErrors.length && !budgetErrors.length && !revisionErrors.length && !creativeSourceErrors.length && !priceClaimErrors.length;
   if (baseChecksClean && salesConsistencyErrors.length && !creativeGroundingErrors.length) {
     if (traceEnabled) trace("strategy reasoning_summary auto-repaired (sales consistency)", { conversationId, before: normalized.reasoning_summary });
     normalized = { ...normalized, reasoning_summary: repairSalesReasoningSummary(normalized) };
@@ -1498,7 +1500,7 @@ async function runBuildOrRevise({ userId, conversationId, accessToken, requested
     creativeGroundingErrors = checkCreativeGroundingPolicy(normalized, snapshot);
   }
 
-  const errors = [...resolutionErrors, ...contextual.errors, ...goalErrors, ...salesConsistencyErrors, ...creativeGroundingErrors, ...creativeSourceErrors, ...audienceErrors, ...budgetErrors, ...revisionErrors];
+  const errors = [...resolutionErrors, ...contextual.errors, ...goalErrors, ...salesConsistencyErrors, ...creativeGroundingErrors, ...creativeSourceErrors, ...priceClaimErrors, ...audienceErrors, ...budgetErrors, ...revisionErrors];
 
   trace("strategy final decision", {
     conversationId, accepted: errors.length === 0,
