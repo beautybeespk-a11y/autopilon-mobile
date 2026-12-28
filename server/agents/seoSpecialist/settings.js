@@ -2,15 +2,20 @@
 // same pattern as Meta's per-user target cost per order. Every business
 // has its own store name/country/currency; never hardcode one user's.
 import { getConnection, updateConnectionMeta } from "../../integrations/manager.js";
+import { deriveCountryFromStore } from "./audit.js";
 
 export function getSeoSettings(userId) {
   const conn = getConnection(userId, "woocommerce");
   const meta = JSON.parse(conn?.meta || "{}");
   const seo = meta.defaults?.seo || {};
+  const currency = seo.currency || meta.currency || null;
   return {
     storeName: seo.storeName || null,
-    country: seo.country || null,
-    currency: seo.currency || null,
+    // Derived from the store domain/currency when never saved — the
+    // live pack had no country because settings were simply empty.
+    country: deriveCountryFromStore({ country: seo.country, siteUrl: meta.siteUrl, currency }),
+    countrySaved: Boolean(seo.country),
+    currency,
     storeConnected: Boolean(conn && conn.status === "connected"),
   };
 }

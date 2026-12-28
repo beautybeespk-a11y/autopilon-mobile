@@ -73,3 +73,9 @@ export const listCategories = (site, k, s) => wcFetch(site, k, s, "/products/cat
 
 export const getSalesReport = (site, k, s, period = "week") => wcFetch(site, k, s, `/reports/sales?period=${period}`);
 export const getTopSellers = (site, k, s, period = "week") => wcFetch(site, k, s, `/reports/top_sellers?period=${period}`);
+
+export async function getStoreCurrency(siteUrl, consumerKey, consumerSecret) {
+  const settings = await wcFetch(siteUrl, consumerKey, consumerSecret, "/settings/general");
+  const hit = settings.find?.((x) => x.id === "woocommerce_currency");
+  return hit?.value && typeof hit.value === "string" ? hit.value : null;
+}

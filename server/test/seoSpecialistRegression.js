@@ -176,4 +176,39 @@ check("Round 3 invented price/size caught by fact validation", () => {
   assert.ok(issues.includes("size_not_in_store_facts"));
 });
 
+
+check("Round 4 live Cetaphil: keyword/brand/category/meta/benefits/FAQ polish", () => {
+  const live = normalizeProduct({
+    name: "Cetaphil Gentle Clear Complexion Clearing Acne Cleanser 124ml – Benzoyl Peroxide Face Wash for Acne-Prone Sensitive Skin",
+    price: "2200", categories: [{ name: "New Arrivals" }, { name: "Cleansers" }],
+    tags: [{ name: "acne face wash pakistan" }, { name: "cetaphil acne cleanser" }],
+    description: "Struggling with breakouts but your skin is too sensitive for strong acne products? Cetaphil Gentle Clear Complexion Clearing Acne Cleanser is made exactly for you. Formulated with micronized benzoyl peroxide, this gentle cream-to-lather cleanser starts working immediately to clear acne, unclog pores and reduce excess oil. Unlike harsh acne washes that leave skin dry, Gentle Clear cleans deeply yet respects your skin barrier. Key Benefits: • Helps clear existing acne breakouts and blemishes • Benzoyl peroxide targets acne-causing bacteria • Removes excess oil, dirt and impurities. Apply a small amount and massage gently in circular motions, avoiding eye area. Rinse thoroughly and pat dry. Use once daily at first, then increase to twice daily if skin tolerates well.",
+    images: [{ src: "https://example.com/c.jpg", alt: "" }], attributes: [], meta_data: [],
+  });
+  assert.equal(live.brand, "Cetaphil");
+  assert.equal(live.categories[0], "Cleansers");
+  const pack = buildPack(live, { storeName: "BeautyBees", country: "Pakistan", currency: "PKR" });
+  assert.equal(pack.focusKeyword, "cetaphil clear acne cleanser 124ml pakistan");
+  assert.equal(pack.category, "Cleansers");
+  assert.ok(!pack.missingFacts.includes("brand"));
+  assert.match(pack.longDescription, /Brand: Cetaphil/);
+  assert.ok(pack.seoMeta.length <= 160 && !/\b(is|are|the|for|with)\.$/i.test(pack.seoMeta), pack.seoMeta);
+  assert.ok(!/made exactly for you/i.test(pack.longDescription));
+  assert.ok(!/^- Key Benefits:/m.test(pack.longDescription));
+  assert.match(pack.longDescription, /- Helps clear existing acne/);
+  assert.match(pack.longDescription, /- Benzoyl peroxide targets/);
+  assert.ok((pack.longDescription.match(/^- /gm) || []).length <= 5);
+  assert.match(pack.faq[0].q, /Cetaphil cleanser 124ml/);
+  assert.ok(pack.faq[0].q.length < 60);
+  assert.ok(!/safe fallback|failed validation/i.test(formatPack(pack)));
+  assert.deepEqual(validatePackAgainstFacts(pack, live, { country: "Pakistan" }), []);
+});
+import { deriveCountryFromStore } from "../agents/seoSpecialist/audit.js";
+check("Round 4 deriveCountryFromStore", () => {
+  assert.equal(deriveCountryFromStore({ siteUrl: "https://beautybees.pk" }), "Pakistan");
+  assert.equal(deriveCountryFromStore({ currency: "PKR" }), "Pakistan");
+  assert.equal(deriveCountryFromStore({ siteUrl: "https://example.com", currency: "USD" }), null);
+  assert.equal(deriveCountryFromStore({ country: "UAE", siteUrl: "https://beautybees.pk" }), "UAE");
+});
+
 console.log(`\nseoSpecialistRegression: ${passed}/${passed} passed`);
