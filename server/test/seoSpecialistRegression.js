@@ -134,4 +134,46 @@ check("slugify never leaves a partial token", () => {
   assert.ok(!slug.endsWith("-f") && !slug.endsWith("-"));
 });
 
+
+// --- Round 3 ---
+import { matchStoreProduct, validatePackAgainstFacts } from "../agents/seoSpecialist/audit.js";
+const cetaphilStore = {
+  id: 7001, name: "Cetaphil Gentle Clear Complexion Clearing Acne Cleanser 124ml", price: "2200",
+  slug: "cetaphil-gentle-clear", status: "publish",
+  description: "<p>Formulated with micronized benzoyl peroxide, this gentle cream-to-lather cleanser helps clear existing breakouts and unclog pores. It removes excess oil and impurities while keeping sensitive skin calm. Wet face with lukewarm water, massage gently and rinse thoroughly. Use once daily at first, then increase if skin tolerates well.</p>",
+  short_description: "", categories: [{ name: "Cleanser" }], tags: [{ name: "acne" }],
+  images: [{ src: "https://example.com/c.jpg", alt: "" }],
+  attributes: [{ name: "Brand", options: ["Cetaphil"] }], meta_data: [],
+};
+check("Round 3 store-first match uses real 124ml + Rs 2200, real benefits/FAQ", () => {
+  const m = matchStoreProduct("Cetaphil Gentle Clear Complexion Clearing Acne Cleanser", [cetaphilStore]);
+  assert.equal(m.status, "matched");
+  const pack = buildPack(m.product, { storeName: "BeautyBees", country: "Pakistan", currency: "PKR" });
+  assert.match(pack.focusKeyword, /124ml pakistan/);
+  assert.match(pack.longDescription, /Size: 124ml/);
+  assert.match(pack.longDescription, /PKR 2200/);
+  assert.match(pack.longDescription, /- .*helps clear/i);
+  assert.ok(!/Only benefits stated/.test(pack.longDescription));
+  assert.match(pack.howToUse, /Wet face/);
+  assert.ok(pack.faq.some((f) => /124ml/.test(f.a)));
+  assert.ok(pack.faq.some((f) => /2200/.test(f.a)));
+  assert.deepEqual(validatePackAgainstFacts(pack, m.product, { country: "Pakistan" }), []);
+});
+check("Round 3 ambiguous variants ask, no-match honest", () => {
+  const amb = matchStoreProduct("Vaseline Lip Therapy", [
+    { name: "Vaseline Lip Therapy Original 10g", price: "699" },
+    { name: "Vaseline Lip Therapy Rosy 10g", price: "749" },
+  ]);
+  assert.equal(amb.status, "ambiguous");
+  assert.equal(matchStoreProduct("Nonexistent Widget Pro", [cetaphilStore]).status, "no_match");
+});
+check("Round 3 invented price/size caught by fact validation", () => {
+  const p = normalizeProduct(cetaphilStore);
+  const pack = buildPack(p, { country: "Pakistan", currency: "PKR" });
+  const bad = { ...pack, seoMeta: "Buy now only PKR 999 for 200ml.", longDescription: pack.longDescription + "\nOnly PKR 999, 200ml." };
+  const issues = validatePackAgainstFacts(bad, p, { country: "Pakistan" });
+  assert.ok(issues.includes("price_not_in_store_facts"));
+  assert.ok(issues.includes("size_not_in_store_facts"));
+});
+
 console.log(`\nseoSpecialistRegression: ${passed}/${passed} passed`);

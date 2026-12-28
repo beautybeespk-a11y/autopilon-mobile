@@ -76,8 +76,18 @@ check("pack verbatim gate blocks model-rewritten pack fields", () => {
   assert.equal(checkSeoPackVerbatimGate({ decision: { type: "final", message: packText }, ...args }), null);
   assert.ok(checkSeoPackVerbatimGate({ decision: { type: "final", message: "SEO title: " + "Very Long ".repeat(15) }, ...args }));
   assert.equal(checkSeoPackVerbatimGate({ decision: { type: "final", message: "summary" }, userMessage: "audit my store", latestSeoPackText: packText }), null);
-  assert.match(tplInstructions(), /word for word/);
+  assert.match(tplInstructions(), /search the connected store FIRST/);
 });
 function tplInstructions() { return AGENT_TEMPLATES.find((t) => t.id === "seo-specialist").instructions; }
+
+
+check("Round 3 quality gate: invented price in model pack blocked, verbatim passes", () => {
+  const packText = "Focus keyword: cetaphil cleanser 124ml pakistan\nSEO title: Cetaphil Cleanser 124ml\nMeta description: Buy cetaphil cleanser 124ml pakistan. PKR 2200.\nSlug: cetaphil-cleanser-124ml\nCategory: Cleanser\nTags: a, b, c, d, e\nLong description:\ncetaphil cleanser 124ml pakistan — real.\nBenefits of cetaphil cleanser 124ml pakistan\n- Helps clear breakouts.\nFAQ:\nQ: Size?\nA: 124ml, PKR 2200.\nImage alt text: Cetaphil 124ml product photo";
+  const facts = { price: "2200", size: "124ml", country: "Pakistan", hasDescription: true };
+  const args = { userMessage: "give me the full Rank Math pack for Cetaphil", latestSeoPackText: packText, latestSeoPackFacts: facts };
+  assert.equal(checkSeoPackVerbatimGate({ decision: { type: "final", message: packText }, ...args }), null);
+  const invented = packText.replaceAll("2200", "999");
+  assert.match(checkSeoPackVerbatimGate({ decision: { type: "final", message: invented }, ...args }), /price does not match/);
+});
 
 console.log(`\nseoRoutingRegression: ${passed}/${passed} passed`);

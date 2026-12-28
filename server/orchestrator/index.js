@@ -308,20 +308,50 @@ export function checkDailyCheckinVerbatimGate({ decision, hasV2Tools, latestChec
 }
 const MAX_DAILY_CHECKIN_VERBATIM_NUDGES = 1;
 
-// SEO Round 2 (live 28 Dec 2026) — same verbatim discipline for Rank
-// Math packs. The pack generator enforces title<=60/meta<=160/clean
-// slug/FAQ/alt in code, but live the model rewrote the tool pack into
-// a 115-char title, 240-char meta and truncated slug. When a pack was
-// requested and an SEO tool returned packText this turn, the reply
-// must be that packText word for word; nudge once, then deliver it.
-export function checkSeoPackVerbatimGate({ decision, userMessage, latestSeoPackText }) {
+// SEO Round 3 — validation gate, not just verbatim. Model may improve
+// pack wording ONLY from tool facts; reply is checked in code: title
+// <=60, meta <=160, clean slug, keyword first line + benefits heading,
+// FAQ/alt present, every price/size matches store facts, no placeholder
+// or filler when store material exists. One repair nudge naming the
+// failures, then the verified tool pack is delivered labelled fallback.
+export function checkSeoPackQualityGate({ decision, userMessage, latestSeoPackText, latestSeoPackFacts }) {
   if (decision.type !== "final" || typeof decision.message !== "string") return null;
   if (typeof latestSeoPackText !== "string" || !latestSeoPackText.length) return null;
   if (!/\b(rank\s*math|seo pack|full pack|draft pack)\b/i.test(String(userMessage || ""))) return null;
+  const msg = decision.message;
   const normalize = (t) => String(t).replace(/\s+/g, " ").trim();
-  if (normalize(decision.message) === normalize(latestSeoPackText)) return null;
-  return "Your reply is not the Rank Math pack the SEO tool returned. Copy packText word for word — do not rewrite the title, meta, slug, FAQ or alt text, and do not add your own version. The tool already enforced the length limits.";
+  if (normalize(msg) === normalize(latestSeoPackText)) return null;
+  const failures = [];
+  const field = (label) => msg.match(new RegExp(`^${label}:\\s*(.+)$`, "im"))?.[1]?.trim() || "";
+  const keyword = field("Focus keyword"), title = field("SEO title"), meta = field("Meta description"), slug = field("Slug");
+  if (!keyword) failures.push("missing focus keyword");
+  if (!title || title.length > 60) failures.push("SEO title missing or over 60 characters");
+  if (!meta || meta.length > 160) failures.push("meta description missing or over 160 characters");
+  if (!slug || slug.length > 60 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) failures.push("slug missing or not clean complete words");
+  if (!/^Category:/im.test(msg)) failures.push("missing category");
+  const tags = field("Tags").split(",").map((t) => t.trim()).filter(Boolean);
+  if (tags.length < 5 || tags.length > 7) failures.push("tags must be 5-7");
+  if (!/FAQ:/i.test(msg) || !/\bQ:/.test(msg)) failures.push("missing FAQ with real answers");
+  if (!/^Image alt text:\s*\S/im.test(msg)) failures.push("missing image alt text");
+  const longPart = msg.split(/Long description:/i)[1] || "";
+  if (keyword && !longPart.toLowerCase().includes(keyword.toLowerCase())) failures.push("keyword missing from long description first line");
+  if (keyword && !msg.includes(`Benefits of ${keyword}`)) failures.push("benefits heading must contain the focus keyword");
+  const facts = latestSeoPackFacts || {};
+  for (const m of msg.matchAll(/(?:PKR|Rs\.?|USD|\$)\s?([\d,]+(?:\.\d+)?)/gi)) {
+    if (!facts.price || Number(m[1].replace(/,/g, "")) !== Number(facts.price)) failures.push("a price does not match store facts");
+  }
+  const realSize = facts.size ? String(facts.size).toLowerCase().replace(/\s+/g, "") : null;
+  for (const m of msg.matchAll(/\b(\d+(?:\.\d+)?)\s?(ml|g|kg|l|oz)\b/gi)) {
+    if (`${m[1]}${m[2].toLowerCase()}` !== realSize) failures.push("a size does not match store facts");
+  }
+  if (facts.hasDescription && /(not listed yet|only benefits stated|confirm each benefit|copy the exact directions|shop cleanser)/i.test(msg))
+    failures.push("placeholder/filler copy although store description has real material");
+  if (facts.country && keyword && !keyword.toLowerCase().includes(String(facts.country).toLowerCase()))
+    failures.push("focus keyword missing country buying intent");
+  if (!failures.length) return null;
+  return `Your Rank Math pack failed validation: ${[...new Set(failures)].join("; ")}. Rewrite it using ONLY the tool's store facts — or copy packText word for word. Never invent a price, size, ingredient or claim.`;
 }
+export const checkSeoPackVerbatimGate = checkSeoPackQualityGate;
 const MAX_SEO_PACK_VERBATIM_NUDGES = 1;
 
 // Round 69 (live, Nov 22 2026) — the tools a daily check-in must never
@@ -3372,12 +3402,13 @@ export async function orchestrate({ userId, agentId, conversationId, userMessage
         if (planId) setPlanStatus(planId, "failed");
         return { reply: latestCheckinResult.reportText, trace, toolResults, usage: usageTotals };
       }
-      const latestSeoPackText = toolResults
+      const latestSeoPackResult = toolResults
         .filter((r) => ["seo_specialist.audit_store", "seo_specialist.audit_product"].includes(r.toolName) && r.result?.packText)
-        .map((r) => r.result.packText)
+        .map((r) => r.result)
         .pop() || null;
-      const seoPackVerbatimGateMessage = checkSeoPackVerbatimGate({
-        decision, userMessage, latestSeoPackText,
+      const latestSeoPackText = latestSeoPackResult?.packText || null;
+      const seoPackVerbatimGateMessage = checkSeoPackQualityGate({
+        decision, userMessage, latestSeoPackText, latestSeoPackFacts: latestSeoPackResult?.packFacts || null,
       });
       if (seoPackVerbatimGateMessage && seoPackVerbatimNudges < MAX_SEO_PACK_VERBATIM_NUDGES) {
         seoPackVerbatimNudges += 1;
@@ -3392,7 +3423,7 @@ export async function orchestrate({ userId, agentId, conversationId, userMessage
         trace[trace.length - 1].state = "done";
         trace.push(traceStep("completed", "Blocked a rewritten SEO pack — delivered the tool's pack instead.", "done"));
         if (planId) setPlanStatus(planId, "failed");
-        return { reply: latestSeoPackText, trace, toolResults, usage: usageTotals };
+        return { reply: `Verified pack (safe fallback — your draft failed validation):\n\n${latestSeoPackText}`, trace, toolResults, usage: usageTotals };
       }
       const performanceDataClaimGateMessage = checkPerformanceDataClaimWithoutCallGate({
         decision, hasV2Tools, calledToolNames, priorAssistantFigures,
