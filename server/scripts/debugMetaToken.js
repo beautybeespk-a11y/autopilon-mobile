@@ -17,7 +17,9 @@
 // token — it reuses this app's own getConnection() to load and decrypt
 // the already-stored token exactly as every real tool call does, then
 // only reads. Never logs the access token or the Meta App Secret; only
-// what Meta's API reports about them.
+// what Meta's API reports about them. All printed Meta data goes
+// through debugMetaTokenSanitize.js — raw responses are never printed,
+// because e.g. the campaigns paging.next URL embeds access_token=...
 //
 // Usage:
 //   node scripts/debugMetaToken.js <userId-or-email> [adAccountId]
@@ -32,6 +34,12 @@
 import db from "../db.js";
 import { getConnection } from "../integrations/manager.js";
 import { getRequestedScopes } from "../integrations/meta/oauth.js";
+import {
+  redactSecrets,
+  safeAccountSummary,
+  safeCampaignSummary,
+  safeErrorSummary,
+} from "./debugMetaTokenSanitize.js";
 
 // Same META_API_VERSION default as integrations/meta/api.js / oauth.js.
 const API_VERSION = process.env.META_API_VERSION || "v25.0";
@@ -61,7 +69,7 @@ async function metaGet(label, url) {
     const res = await fetch(url);
     json = await res.json();
   } catch (err) {
-    return { label, ok: false, networkError: err.message };
+    return { label, ok: false, networkError: redactSecrets(err.message) };
   }
   if (json.error) {
     return { label, ok: false, error: json.error };
@@ -113,12 +121,16 @@ async function main() {
     metaGet("campaigns lookup", campaignsUrl),
   ]);
 
+  // Exact secret values to scrub from anything printed, on top of the
+  // generic credential patterns in the sanitizer.
+  const secrets = [conn.accessToken, appToken, process.env.META_APP_SECRET];
+
   const printError = (result) => {
     if (result.networkError) {
-      console.log(`   REQUEST FAILED (network): ${result.networkError}`);
+      console.log(`   REQUEST FAILED (network): ${redactSecrets(result.networkError, secrets)}`);
       return;
     }
-    const e = result.error;
+    const e = safeErrorSummary(result.error, secrets);
     console.log(`   FAILED — message: ${e.message}`);
     console.log(`            type: ${e.type || "(none)"} | code: ${e.code ?? "(none)"} | error_subcode: ${e.error_subcode ?? "(none)"} | fbtrace_id: ${e.fbtrace_id || "(none)"}`);
   };
@@ -144,7 +156,7 @@ async function main() {
         ? new Date(info.expires_at * 1000).toISOString()
         : "(not returned)"
     );
-    console.log("Actual granted scopes (from Meta):", (info.scopes || []).join(", ") || "(none returned)");
+    console.log("Actual granted scopes (from Meta):", redactSecrets((info.scopes || []).join(", "), secrets) || "(none returned)");
   }
 
   // --- 6: /me/permissions + required-scope status ---
@@ -172,7 +184,7 @@ async function main() {
   if (!accountResult.ok) {
     printError(accountResult);
   } else {
-    console.log("Result:", JSON.stringify(accountResult.data));
+    console.log("Result:", JSON.stringify(safeAccountSummary(accountResult.data, secrets)));
   }
 
   // --- campaigns lookup ---
@@ -180,14 +192,16 @@ async function main() {
   if (!campaignsResult.ok) {
     printError(campaignsResult);
   } else {
-    console.log("Result:", JSON.stringify(campaignsResult.data));
+    // Never print the raw campaigns response: its paging.next URL
+    // embeds access_token=... Only id/name/status per campaign.
+    console.log("Result:", JSON.stringify(safeCampaignSummary(campaignsResult.data, secrets)));
   }
 
   console.log("\n--- For reference: this app's stored `scopes` column (GRANTED scopes recorded at OAuth callback time; older rows may still hold the requested list) ---");
-  console.log(JSON.stringify(JSON.parse(db.prepare("SELECT scopes FROM integrations WHERE userId = ? AND provider = 'meta_ads' AND orgId IS NULL").get(userId)?.scopes || "[]")));
+  console.log(redactSecrets(JSON.stringify(JSON.parse(db.prepare("SELECT scopes FROM integrations WHERE userId = ? AND provider = 'meta_ads' AND orgId IS NULL").get(userId)?.scopes || "[]")), secrets));
 }
 
 main().catch((err) => {
-  console.error("Diagnostic failed:", err.message);
+  console.error("Diagnostic failed:", redactSecrets(err.message, [process.env.META_APP_SECRET]));
   process.exit(1);
 });
