@@ -27,7 +27,7 @@ function store(userId) {
 
 registerTool({
   name: "seo_specialist.audit_store",
-  description: "Audits products and categories in the connected WooCommerce store (read-only): missing SEO title/meta, thin descriptions, missing alt text, messy slugs, missing price/size. Returns issue report plus ready-to-paste Rank Math draft packs. Changes nothing.",
+  description: "Audits products and categories in the connected WooCommerce store (read-only): missing SEO title/meta, thin descriptions, missing alt text, messy slugs, missing price/size. Returns issue report plus ready-to-paste Rank Math draft packs (title<=60, meta<=160, clean slug, FAQ, alt text). When the user asks for one product pack, pass search=<product name>; if one product matches, top-level packText is the verified pack and must be presented word for word. Changes nothing.",
   category: "seo_specialist",
   parameters: {
     type: "object",
@@ -62,6 +62,9 @@ registerTool({
         issues: r.issues, pack: r.pack, packText: formatPack(r.pack),
       })),
       categories,
+      // Single-product pack request: verified pack at top level so the
+      // verbatim gate can deliver it exactly as generated.
+      packText: audit.results.length === 1 ? formatPack(audit.results[0].pack) : null,
       changedAnything: false,
     };
   },
@@ -69,7 +72,7 @@ registerTool({
 
 registerTool({
   name: "seo_specialist.audit_product",
-  description: "Audits ONE product the user entered in chat (name, and only the price/size/brand/description they actually stated) and returns a ready-to-paste Rank Math pack. Missing price/size are flagged, never invented.",
+  description: "Audits ONE product the user entered in chat (name, and only the price/size/brand/description they actually stated) and returns a ready-to-paste Rank Math pack in packText (title<=60, meta<=160, clean slug, FAQ, alt text). Present packText word for word. Missing price/size are flagged, never invented.",
   category: "seo_specialist",
   parameters: {
     type: "object",

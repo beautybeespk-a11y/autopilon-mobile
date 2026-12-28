@@ -308,6 +308,22 @@ export function checkDailyCheckinVerbatimGate({ decision, hasV2Tools, latestChec
 }
 const MAX_DAILY_CHECKIN_VERBATIM_NUDGES = 1;
 
+// SEO Round 2 (live 28 Dec 2026) — same verbatim discipline for Rank
+// Math packs. The pack generator enforces title<=60/meta<=160/clean
+// slug/FAQ/alt in code, but live the model rewrote the tool pack into
+// a 115-char title, 240-char meta and truncated slug. When a pack was
+// requested and an SEO tool returned packText this turn, the reply
+// must be that packText word for word; nudge once, then deliver it.
+export function checkSeoPackVerbatimGate({ decision, userMessage, latestSeoPackText }) {
+  if (decision.type !== "final" || typeof decision.message !== "string") return null;
+  if (typeof latestSeoPackText !== "string" || !latestSeoPackText.length) return null;
+  if (!/\b(rank\s*math|seo pack|full pack|draft pack)\b/i.test(String(userMessage || ""))) return null;
+  const normalize = (t) => String(t).replace(/\s+/g, " ").trim();
+  if (normalize(decision.message) === normalize(latestSeoPackText)) return null;
+  return "Your reply is not the Rank Math pack the SEO tool returned. Copy packText word for word — do not rewrite the title, meta, slug, FAQ or alt text, and do not add your own version. The tool already enforced the length limits.";
+}
+const MAX_SEO_PACK_VERBATIM_NUDGES = 1;
+
 // Round 69 (live, Nov 22 2026) — the tools a daily check-in must never
 // lead to in the same turn. A check-in is a REPORT plus an invitation
 // ("tell me and I will propose a fix"): the turn's job is to deliver
@@ -2456,6 +2472,7 @@ export async function orchestrate({ userId, agentId, conversationId, userMessage
   let comparisonDeltaNudges = 0;
   let recommendationPriceNudges = 0;
   let dailyCheckinVerbatimNudges = 0;
+  let seoPackVerbatimNudges = 0;
   let checkinActionBlockNudges = 0;
   let diagnosisClaimNudges = 0;
   let falseActionClaimNudges = 0;
@@ -3354,6 +3371,28 @@ export async function orchestrate({ userId, agentId, conversationId, userMessage
         trace.push(traceStep("completed", "Blocked a paraphrased daily check-in — delivered the tool's report instead.", "done"));
         if (planId) setPlanStatus(planId, "failed");
         return { reply: latestCheckinResult.reportText, trace, toolResults, usage: usageTotals };
+      }
+      const latestSeoPackText = toolResults
+        .filter((r) => ["seo_specialist.audit_store", "seo_specialist.audit_product"].includes(r.toolName) && r.result?.packText)
+        .map((r) => r.result.packText)
+        .pop() || null;
+      const seoPackVerbatimGateMessage = checkSeoPackVerbatimGate({
+        decision, userMessage, latestSeoPackText,
+      });
+      if (seoPackVerbatimGateMessage && seoPackVerbatimNudges < MAX_SEO_PACK_VERBATIM_NUDGES) {
+        seoPackVerbatimNudges += 1;
+        conversationForModel = [
+          ...conversationForModel,
+          { role: "assistant", content: JSON.stringify(decision) },
+          { role: "user", content: seoPackVerbatimGateMessage },
+        ];
+        continue;
+      }
+      if (seoPackVerbatimGateMessage) {
+        trace[trace.length - 1].state = "done";
+        trace.push(traceStep("completed", "Blocked a rewritten SEO pack — delivered the tool's pack instead.", "done"));
+        if (planId) setPlanStatus(planId, "failed");
+        return { reply: latestSeoPackText, trace, toolResults, usage: usageTotals };
       }
       const performanceDataClaimGateMessage = checkPerformanceDataClaimWithoutCallGate({
         decision, hasV2Tools, calledToolNames, priorAssistantFigures,
