@@ -19,6 +19,7 @@ export const BUILTIN_SKILLS = [
   { id: "shopify", name: "Shopify", description: "Manage products, orders, customers, inventory, discounts, and collections once your store is connected.", icon: "ShoppingBag" },
   { id: "collaboration", name: "Agent Collaboration", description: "Delegate tasks to your other agents and chain them together on multi-step work.", icon: "Share2" },
   { id: "custom_tools", name: "Custom Tools (Developer)", description: "Use tools you've built and published yourself via the Developer SDK — each one calls a webhook you host.", icon: "Webhook" },
-  { id: "seo", name: "SEO Audit", description: "Audit a page's on-page SEO (title, meta description, headings, alt text) and check Core Web Vitals / page speed.", icon: "TrendingUp" },
+  { id: "seo", name: "SEO Audit (single page)", description: "Audit one page's on-page SEO (title, meta description, headings, alt text) and check Core Web Vitals / page speed.", icon: "TrendingUp" },
+  { id: "seo_specialist", name: "SEO Specialist", description: "Audits store products/categories and drafts ready-to-paste Rank Math packs. Audit-only: never publishes, never invents price/size/claims.", icon: "TrendingUp" },
   { id: "meta_expert", name: "Meta Ads Expert Planner", description: "Research business/account context and build a validated, approval-gated Meta campaign strategy from a stated goal, instead of guessing individual campaign settings.", icon: "Target" },
 ];

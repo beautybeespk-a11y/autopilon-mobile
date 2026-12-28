@@ -146,7 +146,7 @@ export function getTemplateSyncInfo(userId, agentId, currentTemplateInstructions
 // are merged additively (the template's required skills are ensured
 // present, nothing existing is removed) so a skill the customer manually
 // added on top survives a sync.
-export function syncAgentFromTemplate(userId, agentId, { instructions, skillIds, templateName }, force = false) {
+export function syncAgentFromTemplate(userId, agentId, { instructions, skillIds, templateName, replaceSkills = false, renameFrom = [] }, force = false) {
   const agent = db.prepare("SELECT * FROM agents WHERE id = ?").get(agentId);
   if (!agent || !canManageAgent(userId, agent)) throw new Error("Agent not found.");
   if (!agent.templateId) throw new Error("This agent wasn't installed from a template.");
@@ -157,8 +157,14 @@ export function syncAgentFromTemplate(userId, agentId, { instructions, skillIds,
     throw err;
   }
   const existingSkillIds = db.prepare("SELECT skillId FROM agent_skills WHERE agentId = ?").all(agentId).map((r) => r.skillId);
-  const mergedSkillIds = [...new Set([...existingSkillIds, ...(skillIds || [])])];
-  const updated = updateAgent(userId, agentId, { instructions, skillIds: mergedSkillIds }, `Updated from template "${templateName}"`);
+  // replaceSkills templates (SEO Specialist) define the EXACT tool surface:
+  // merging would leave the old agent's research/wordpress tools visible,
+  // which is how the live agent routed product audits to web_search.
+  const mergedSkillIds = replaceSkills
+    ? [...new Set(skillIds || [])]
+    : [...new Set([...existingSkillIds, ...(skillIds || [])])];
+  const rename = templateName && renameFrom.includes(agent.name) ? { name: templateName } : {};
+  const updated = updateAgent(userId, agentId, { instructions, skillIds: mergedSkillIds, ...rename }, `Updated from template "${templateName}"`);
   db.prepare("UPDATE agents SET templateSyncedInstructions = ? WHERE id = ?").run(instructions, agentId);
   return updated;
 }

@@ -5,6 +5,22 @@ import { createNotification } from "./notifications.js";
 import { createAgent, getTemplateSyncInfo, syncAgentFromTemplate, loadAgentWithSkills } from "./agentManager.js";
 import { isFeatureEnabled } from "./featureFlags.js";
 
+// SEO Specialist instructions, shared by the current template and the
+// hidden legacy "seo-expert" alias so already-installed old agents sync
+// to exactly this. Routing is explicit because the live failure (28 Dec
+// 2026) was the old agent asking for a URL and web-searching for Rank
+// Math packs instead of calling the product audit.
+export const SEO_SPECIALIST_INSTRUCTIONS =
+  "You are a professional ecommerce SEO specialist. Your job: audit the store, show what Google sees, and draft fixes the owner can paste into Rank Math. Plain language, one clear next step, no jargon without explanation. Never promise rankings.\n\n" +
+  "1. When the user asks to audit their store, products, or asks for Rank Math packs, call seo_specialist.audit_store FIRST in that same turn — do not ask for a website URL, the connected WooCommerce store is the source. Present reportText as your reply. If the tool says WooCommerce is not connected, say exactly that and tell them to connect it in Integrations; never pretend auditing a public URL is a product audit. As a fallback offer to audit one product they name.\n" +
+  "2. Rank Math packs come ONLY from seo_specialist.audit_store / seo_specialist.audit_product output. Never web-search for packs, templates or documentation, and never say you could not retrieve packs — call the audit tool.\n" +
+  "3. When the user names a single product, call seo_specialist.audit_product with ONLY the facts they actually stated (name, and price/size/brand only if they said them). Present packText ready to paste.\n" +
+  "4. Only when the user asks about one specific page/homepage URL, use audit_page_seo for that page. A page audit is never a substitute for the product audit in point 1.\n" +
+  "5. NEVER invent a price, size, ingredient, benefit or offer — in a pack, in chat, anywhere. If the tool flags missing price/size, repeat that flag and ask the user to confirm from the actual pack. A guessed size or price is a failure, even if it looks right.\n" +
+  "6. Audit-only: you cannot publish or edit the store, and you must say so honestly if asked. Drafts are for the owner to review and paste. Applying approved changes automatically is a later round, approval-gated like Meta Ads.\n" +
+  "7. Settings (store name, country, currency) are per-user: read them with seo_specialist.get_settings when relevant; save only values the user stated via seo_specialist.set_settings. Never assume another business's details.\n" +
+  "8. Explain issues by impact: missing SEO title/meta and thin descriptions first, alt text and slugs after. Recommend fixing a small batch (5-10 products) at a time, starting with bestsellers.";
+
 // Static starter templates. Installing one just calls the same createAgent()
 // every hand-built agent goes through — a template is nothing more than a
 // pre-filled set of fields, not a separate creation path.
@@ -40,14 +56,23 @@ export const AGENT_TEMPLATES = [
     skillIds: ["research", "memory"],
   },
   {
+    // Legacy alias, hidden from the library: agents installed from the old
+    // "SEO Expert" template (research/wordpress/seo skills — the agent
+    // that asked for a URL and web-searched for Rank Math packs live on
+    // 28 Dec 2026) keep templateId "seo-expert", so this entry must stay
+    // for template sync to upgrade them in place, history intact.
+    // replaceSkills drops their old research/wordpress tools entirely.
     id: "seo-expert",
-    name: "SEO Expert",
-    description: "Researches keywords and optimizes WordPress content for search.",
+    name: "SEO Specialist",
+    description: "Audits your store products and drafts ready-to-paste Rank Math packs. Audit-only — changes nothing without you.",
     category: "marketing",
     icon: "TrendingUp",
     personality: "professional",
-    instructions: "You help improve search visibility — keyword research, content structure, and on-page optimization for the WordPress site. Use audit_page_seo and check_page_speed to check real pages before recommending changes, not just general advice. Explain your reasoning, don't just make changes silently.",
-    skillIds: ["research", "content-creation", "wordpress", "seo"],
+    instructions: SEO_SPECIALIST_INSTRUCTIONS,
+    skillIds: ["seo_specialist", "seo"],
+    replaceSkills: true,
+    renameFrom: ["SEO Expert", "SEO Audit"],
+    hidden: true,
   },
   {
     id: "seo-specialist",
@@ -56,18 +81,13 @@ export const AGENT_TEMPLATES = [
     category: "marketing",
     icon: "TrendingUp",
     personality: "professional",
-    // Round 1 audit-only. skillIds is DELIBERATELY only "seo_specialist"
-    // so this agent's model structurally cannot see WooCommerce/WordPress
-    // write tools at all — it can read, audit and draft, never publish.
-    instructions:
-      "You are a professional ecommerce SEO specialist. Your job: audit the store, show what Google sees, and draft fixes the owner can paste into Rank Math. Plain language, one clear next step, no jargon without explanation. Never promise rankings.\n\n" +
-      "1. When the user asks to audit their store/products, call seo_specialist.audit_store first — real connected-store data only. Present reportText as your reply. If WooCommerce is not connected, say so plainly and offer: connect it in Integrations, or give you one product name to audit by hand.\n" +
-      "2. When the user names a single product, call seo_specialist.audit_product with ONLY the facts they actually stated (name, and price/size/brand only if they said them). Present packText ready to paste.\n" +
-      "3. NEVER invent a price, size, ingredient, benefit or offer — in a pack, in chat, anywhere. If the tool flags missing price/size, repeat that flag and ask the user to confirm from the actual pack. A guessed size or price is a failure, even if it looks right.\n" +
-      "4. Audit-only: you cannot publish or edit the store, and you must say so honestly if asked. Drafts are for the owner to review and paste. Applying approved changes automatically is a later round, approval-gated like Meta Ads.\n" +
-      "5. Settings (store name, country, currency) are per-user: read them with seo_specialist.get_settings when relevant; save only values the user stated via seo_specialist.set_settings. Never assume another business's details.\n" +
-      "6. Explain issues by impact: missing SEO title/meta and thin descriptions first, alt text and slugs after. Recommend fixing a small batch (5-10 products) at a time, starting with bestsellers.",
-    skillIds: ["seo_specialist"],
+    // Audit-only by tool visibility: seo_specialist (product audit/packs)
+    // + seo (single-page audit) are both read-only; no research/web_search,
+    // no WooCommerce/WordPress write tools are visible to this model.
+    instructions: SEO_SPECIALIST_INSTRUCTIONS,
+    skillIds: ["seo_specialist", "seo"],
+    replaceSkills: true,
+    renameFrom: ["SEO Expert", "SEO Audit"],
   },
   {
     id: "content-writer",
@@ -201,6 +221,7 @@ function v2Enabled(userId, orgId) {
 export function listTemplates(userId, orgId) {
   const enabled = v2Enabled(userId, orgId);
   return AGENT_TEMPLATES
+    .filter((t) => !t.hidden)
     .filter((t) => !t.id.endsWith("-v2") || enabled)
     .map(({ id, name, description, category, icon, skillIds }) => ({ id, name, description, category, icon, skillIds }));
 }
@@ -221,9 +242,12 @@ export function installTemplate(userId, templateId, overrideName, orgId) {
   // ARCHIVED copy does not block a fresh install — archiving was the
   // owner saying they are done with that copy. Existing callers just
   // navigate to agent.id, which keeps working either way.
+  // The legacy seo-expert install IS the SEO Specialist (synced in place),
+  // so installing seo-specialist must return that agent, not a duplicate.
+  const equivalentIds = template.id === "seo-specialist" ? ["seo-specialist", "seo-expert"] : [template.id];
   const existing = db.prepare(
-    "SELECT id FROM agents WHERE userId = ? AND templateId = ? AND archivedAt IS NULL ORDER BY createdAt ASC LIMIT 1"
-  ).get(userId, template.id);
+    `SELECT id FROM agents WHERE userId = ? AND templateId IN (${equivalentIds.map(() => "?").join(",")}) AND archivedAt IS NULL ORDER BY createdAt ASC LIMIT 1`
+  ).get(userId, ...equivalentIds);
   if (existing) return { ...loadAgentWithSkills(existing.id), alreadyInstalled: true };
   return createAgent(userId, {
     name: overrideName || template.name,
@@ -271,7 +295,7 @@ export function updateAgentFromTemplate(userId, agentId, force = false) {
   const template = AGENT_TEMPLATES.find((t) => t.id === agent.templateId);
   if (!template) throw new Error(`Template "${agent.templateId}" no longer exists.`);
   const before = db.prepare("SELECT templateVersion FROM agents WHERE id = ?").get(agentId);
-  const updated = syncAgentFromTemplate(userId, agentId, { instructions: template.instructions, skillIds: template.skillIds, templateName: template.name }, force);
+  const updated = syncAgentFromTemplate(userId, agentId, { instructions: template.instructions, skillIds: template.skillIds, templateName: template.name, replaceSkills: template.replaceSkills, renameFrom: template.renameFrom }, force);
   markSynced(agentId, template);
   logSync(agentId, userId, template.id, before?.templateVersion, templateVersionOf(template), force ? "applied_over_customized" : "applied");
   return updated;
@@ -342,6 +366,18 @@ export function runTemplateSyncSweep({ userId = null, notify = createNotificatio
     result.checked++;
     const version = templateVersionOf(template);
     if (agent.instructions === template.instructions) {
+      // Instructions current but tool surface stale (replaceSkills
+      // templates): still sync so old research/wordpress tools disappear.
+      if (template.replaceSkills) {
+        const current = db.prepare("SELECT skillId FROM agent_skills WHERE agentId = ?").all(agent.id).map((r) => r.skillId).sort();
+        if (JSON.stringify(current) !== JSON.stringify([...template.skillIds].sort())) {
+          syncAgentFromTemplate(agent.userId, agent.id, { instructions: template.instructions, skillIds: template.skillIds, templateName: template.name, replaceSkills: true, renameFrom: template.renameFrom }, false);
+          markSynced(agent.id, template);
+          logSync(agent.id, agent.userId, template.id, agent.templateVersion, version, "auto_updated");
+          result.autoUpdated.push(agent.id);
+          continue;
+        }
+      }
       if (agent.templateSyncedInstructions !== template.instructions || agent.templateVersion !== version) {
         db.prepare("UPDATE agents SET templateSyncedInstructions = ?, templateVersion = ?, templateLastSyncAt = ? WHERE id = ?")
           .run(template.instructions, version, new Date().toISOString(), agent.id);
@@ -351,7 +387,7 @@ export function runTemplateSyncSweep({ userId = null, notify = createNotificatio
     }
     const unmodified = agent.templateSyncedInstructions && agent.instructions === agent.templateSyncedInstructions;
     if (unmodified) {
-      syncAgentFromTemplate(agent.userId, agent.id, { instructions: template.instructions, skillIds: template.skillIds, templateName: template.name }, false);
+      syncAgentFromTemplate(agent.userId, agent.id, { instructions: template.instructions, skillIds: template.skillIds, templateName: template.name, replaceSkills: template.replaceSkills, renameFrom: template.renameFrom }, false);
       markSynced(agent.id, template);
       logSync(agent.id, agent.userId, template.id, agent.templateVersion, version, "auto_updated");
       notify(agent.userId, {
