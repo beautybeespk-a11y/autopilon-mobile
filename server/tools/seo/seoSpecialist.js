@@ -3,7 +3,7 @@ import { requireValidToken, getConnection } from "../../integrations/manager.js"
 import * as wc from "../../integrations/woocommerce/api.js";
 import {
   normalizeProduct, auditProduct, buildPack, auditProducts, auditCategory,
-  formatAuditReport, formatPack,
+  formatAuditReport, formatPack, matchStoreProduct,
 } from "../../agents/seoSpecialist/audit.js";
 import { getSeoSettings, setSeoSettings } from "../../agents/seoSpecialist/settings.js";
 
@@ -27,7 +27,7 @@ function store(userId) {
 
 registerTool({
   name: "seo_specialist.audit_store",
-  description: "Audits products and categories in the connected WooCommerce store (read-only): missing SEO title/meta, thin descriptions, missing alt text, messy slugs, missing price/size. Returns issue report plus ready-to-paste Rank Math draft packs (title<=60, meta<=160, clean slug, FAQ, alt text). When the user asks for one product pack, pass search=<product name>; if one product matches, top-level packText is the verified pack and must be presented word for word. Changes nothing.",
+  description: "Audits products and categories in the connected WooCommerce store (read-only). For one named product pack pass search=<product name>: store is searched FIRST with exact/high-confidence matching; ambiguous variants return needsChoice (ask which, never guess); no match says so plainly. packText is the verified pack built from real store price/size/description. Changes nothing.",
   category: "seo_specialist",
   parameters: {
     type: "object",
@@ -46,6 +46,27 @@ registerTool({
     const raw = await wc.listProducts(siteUrl, consumerKey, consumerSecret, {
       search: parameters.search || "", per_page: limit, status: "publish",
     });
+    // Round 3: named product = store-first high-confidence match.
+    if (parameters.search) {
+      const match = matchStoreProduct(parameters.search, raw);
+      if (match.status === "ambiguous") {
+        const names = match.candidates.map((c) => `- ${c.name}${c.size ? ` (${c.size})` : ""}${c.price ? ` — ${c.price}` : ""}`).join("\n");
+        return { source: "connected WooCommerce store (real data)", needsChoice: true,
+          candidates: match.candidates.map((c) => ({ id: c.id, name: c.name, size: c.size, price: c.price })),
+          reportText: `I found more than one close match in your store for "${parameters.search}". Which exact product do you mean?\n${names}`,
+          packText: null, changedAnything: false };
+      }
+      if (match.status === "no_match") {
+        return { source: "connected WooCommerce store (real data)", needsChoice: false, packText: null,
+          reportText: `I searched your connected store first and found no confident match for "${parameters.search}", so I did not guess a price or size. Check the exact product name, or give me the price/size/description and I will draft from those facts only.`,
+          changedAnything: false };
+      }
+      const product = match.product;
+      const pack = buildPack(product, settings);
+      return { source: "connected WooCommerce store (real data)", matchedProduct: { id: product.id, name: product.name, size: product.size, price: product.price },
+        issues: auditProduct(product), pack, packFacts: { price: product.price, size: product.size, currency: product.currency || settings.currency, country: settings.country, hasDescription: Boolean(product.description) },
+        packText: formatPack(pack), reportText: formatPack(pack), changedAnything: false };
+    }
     const audit = auditProducts(raw, settings);
     let categories = [];
     try {
@@ -72,7 +93,7 @@ registerTool({
 
 registerTool({
   name: "seo_specialist.audit_product",
-  description: "Audits ONE product the user entered in chat (name, and only the price/size/brand/description they actually stated) and returns a ready-to-paste Rank Math pack in packText (title<=60, meta<=160, clean slug, FAQ, alt text). Present packText word for word. Missing price/size are flagged, never invented.",
+  description: "Pack for ONE named product. Searches the connected WooCommerce store FIRST (exact/high-confidence match uses real price/size/description; ambiguous returns needsChoice). Only with no store/no match does it use chat-stated facts, and says so plainly. Never invents price/size.",
   category: "seo_specialist",
   parameters: {
     type: "object",
@@ -90,6 +111,35 @@ registerTool({
   requiresConfirmation: false,
   async execute(parameters, context) {
     const settings = getSeoSettings(context.userId);
+    // Round 3 store-first: a named product that exists in the connected
+    // store must use real store facts, not chat-only blanks (live bug:
+    // Cetaphil 124ml/Rs 2,200 in store, pack said not listed).
+    try {
+      const { siteUrl, consumerKey, consumerSecret } = store(context.userId);
+      const raw = await wc.listProducts(siteUrl, consumerKey, consumerSecret, {
+        search: parameters.name, per_page: 10, status: "publish",
+      });
+      const match = matchStoreProduct(parameters.name, raw);
+      if (match.status === "ambiguous") {
+        const names = match.candidates.map((c) => `- ${c.name}${c.size ? ` (${c.size})` : ""}${c.price ? ` — ${c.price}` : ""}`).join("\n");
+        return { source: "connected WooCommerce store (real data)", needsChoice: true,
+          candidates: match.candidates.map((c) => ({ id: c.id, name: c.name, size: c.size, price: c.price })),
+          reportText: `More than one close match in your store for "${parameters.name}". Which exact product?\n${names}`,
+          packText: null, changedAnything: false };
+      }
+      if (match.status === "matched") {
+        const product = match.product;
+        const pack = buildPack(product, settings);
+        return { source: "connected WooCommerce store (real data)",
+          matchedProduct: { id: product.id, name: product.name, size: product.size, price: product.price },
+          issues: auditProduct(product), pack,
+          packFacts: { price: product.price, size: product.size, currency: product.currency || settings.currency, country: settings.country, hasDescription: Boolean(product.description) },
+          packText: formatPack(pack), changedAnything: false };
+      }
+    } catch (err) {
+      if (err.code !== "INTEGRATION_NOT_CONNECTED") throw err;
+      // fall through to chat facts with plain statement below
+    }
     const product = normalizeProduct({
       name: parameters.name,
       price: parameters.price || null,
@@ -101,11 +151,14 @@ registerTool({
     });
     const issues = auditProduct(product);
     const pack = buildPack(product, settings);
+    const sourceNote = "Note: no confident match in your connected store (or WooCommerce is not connected), so this draft uses only facts stated in chat — price/size were not guessed.";
     return {
-      source: "product entered in chat",
+      source: "product entered in chat (no store match)",
+      sourceNote,
       issues,
       pack,
-      packText: formatPack(pack),
+      packFacts: { price: product.price, size: product.size, currency: settings.currency, country: settings.country, hasDescription: Boolean(product.description) },
+      packText: `${sourceNote}\n\n${formatPack(pack)}`,
       changedAnything: false,
     };
   },

@@ -229,12 +229,17 @@ export function buildPack(product, settings = {}) {
 
   const seoTitle = buildSeoTitle(product, settings);
 
-  // Meta is generated from facts, never copied from overlong store copy.
+  // Meta from real store material first (Round 3): a benefit sentence
+  // from the description beats generic filler like "Shop cleanser."
+  const descSentencesEarly = sentences(product.description).filter((x) => x.length >= 25);
+  const benefitSentence = descSentencesEarly.find((x) =>
+    /\b(helps?|clears?|removes?|targets?|reduces?|hydrates?|brightens?|soothes?|protects?|prevents?)\b/i.test(x));
   const metaParts = [
     `Buy ${keyword} online${country ? ` in ${country}` : ""}.`,
-    category ? `Shop ${category.toLowerCase()}${storeName ? ` at ${storeName}` : ""}.` : (storeName ? `Shop at ${storeName}.` : null),
+    benefitSentence ? fitWords(benefitSentence.replace(/\.$/, ""), 62) + "." : null,
     priceLabel ? `Listed price: ${priceLabel}.` : "Price not listed — confirm before ordering.",
-    product.size ? `Size: ${product.size}.` : "Size not listed — confirm from the pack.",
+    product.size ? `Size: ${product.size}.` : null,
+    storeName ? `Order from ${storeName}.` : null,
   ].filter(Boolean);
   let seoMeta = "";
   for (const part of metaParts) {
@@ -283,18 +288,27 @@ export function buildPack(product, settings = {}) {
   const detailText = existingSentences.length
     ? fitWords(existingSentences.slice(0, 2).join(" "), 420)
     : "Product details are not listed yet. Add only benefits, ingredients and claims stated by the brand or on the pack — do not publish invented details.";
-  const howSentence = existingSentences.find((x) => /\b(use|apply|massage|rinse|spray|take|wear)\b/i.test(x) && x.length <= 220);
-  const howToUse = howSentence ||
+  const howSentences = existingSentences.filter((x) =>
+    /\b(use|apply|massage|rinse|spray|take|wear|wet|follow with)\b/i.test(x) && x.length <= 260).slice(0, 3);
+  const howToUse = howSentences.length ? howSentences.join(" ") :
     "How to use is not listed yet — copy the exact directions from the product packaging before publishing.";
+  // Real benefit bullets from store sentences (Round 3) — placeholder
+  // only when the store truly gives no material.
+  const benefitSentences = existingSentences.filter((x) =>
+    /\b(helps?|clears?|removes?|targets?|reduces?|hydrates?|brightens?|soothes?|protects?|prevents?|unclog|gentle|non-stripping)\b/i.test(x)
+    && !howSentences.includes(x)).slice(0, 4);
+  const benefitsText = benefitSentences.length
+    ? benefitSentences.map((x) => `- ${fitWords(x.replace(/\.$/, ""), 160)}`).join("\n")
+    : (existingSentences.length
+      ? "Only benefits stated in the product details above or on the pack should be listed here. Confirm each benefit against the pack before publishing."
+      : "Benefits not listed yet — add only what the brand or pack actually states.");
 
   const longDescription = [
     `${keyword} — ${product.name}.`,
     detailText,
     "",
     `Benefits of ${keyword}`,
-    existingSentences.length
-      ? "Only benefits stated in the product details above or on the pack should be listed here. Confirm each benefit against the pack before publishing."
-      : "Benefits not listed yet — add only what the brand or pack actually states.",
+    benefitsText,
     "",
     "How to use",
     howToUse,
@@ -311,6 +325,14 @@ export function buildPack(product, settings = {}) {
       q: `What is the price of ${keyword}?`,
       a: priceLabel ? `The listed store price is ${priceLabel}.` : "Price is not listed yet — please ask the store to confirm.",
     },
+    ...(benefitSentences.length ? [{
+      q: `What does ${keyword} help with?`,
+      a: fitWords(benefitSentences[0], 220),
+    }] : []),
+    ...(howSentences.length ? [{
+      q: `How do I use ${keyword}?`,
+      a: fitWords(howToUse, 260),
+    }] : []),
     {
       q: `Where can I buy ${keyword}${country ? ` in ${country}` : ""}?`,
       a: storeName
@@ -342,7 +364,7 @@ export function buildPack(product, settings = {}) {
       ? `Confirm before publishing: ${missingFacts.join(", ")}. These were not in the store data and were not guessed.`
       : null,
   };
-  pack.qualityIssues = validatePack(pack);
+  pack.qualityIssues = validatePackAgainstFacts(pack, product, settings);
   return pack;
 }
 
@@ -359,6 +381,64 @@ export function validatePack(pack) {
   if (!firstLine.includes(String(pack.focusKeyword || "").toLowerCase())) issues.push("keyword_not_in_first_line");
   if (!String(pack.longDescription || "").includes(`Benefits of ${pack.focusKeyword}`)) issues.push("keyword_not_in_benefits_heading");
   return issues;
+}
+
+
+// Round 3 store-first matching: exact/high-confidence only, same
+// discipline as Meta price grounding. Ambiguous variants (rival scores
+// as well, different price/size) must be asked about, never guessed.
+function matchTokens(text) {
+  return new Set(cleanWords(text).map((w) => w.toLowerCase().replace(/[^a-z0-9.]/g, "")).filter(Boolean));
+}
+export function matchStoreProduct(query, rawProducts) {
+  const products = (rawProducts || []).map(normalizeProduct).filter((p) => p.name);
+  if (!products.length) return { status: "no_match", product: null, candidates: [] };
+  const q = String(query || "").trim().toLowerCase();
+  const qTokens = matchTokens(query);
+  const scored = products.map((product) => {
+    const name = product.name.toLowerCase();
+    const tokens = matchTokens(product.name);
+    const hits = [...qTokens].filter((t) => tokens.has(t)).length;
+    let score = qTokens.size ? hits / qTokens.size : 0;
+    if (name === q) score = 2;
+    else if (name.replace(/\s*\d+(?:\.\d+)?\s?(ml|g|kg|l|oz)\b/i, "").trim() === q) score = 1.9;
+    else if (name.includes(q) || q.includes(name)) score = Math.max(score, 1.5);
+    return { product, score };
+  }).sort((a, b) => b.score - a.score);
+  const [top, rival] = scored;
+  if (!top || top.score < 0.75) return { status: "no_match", product: null, candidates: scored.slice(0, 3).map((x) => x.product) };
+  const rivalClose = rival && rival.score >= top.score - 0.05 &&
+    (rival.product.price !== top.product.price || rival.product.size !== top.product.size || rival.product.name !== top.product.name);
+  if (rivalClose && top.score < 1.9) {
+    return { status: "ambiguous", product: null, candidates: scored.filter((x) => x.score >= top.score - 0.05).map((x) => x.product) };
+  }
+  return { status: "matched", product: top.product, candidates: [top.product] };
+}
+
+const PLACEHOLDER_RE = /(not listed yet|only benefits stated|confirm each benefit|copy the exact directions|shop cleanser|product details are not listed)/i;
+// Every price/size number in the pack must match store facts; no
+// placeholder/filler when store material exists; keyword country intent.
+export function validatePackAgainstFacts(pack, product, settings = {}) {
+  const issues = validatePack(pack);
+  const text = [pack.seoTitle, pack.seoMeta, pack.shortDescription, pack.longDescription,
+    ...(pack.faq || []).flatMap((f) => [f.q, f.a]), pack.altText].join("\n");
+  const priceAmounts = [...text.matchAll(/(?:PKR|Rs\.?|USD|\$)\s?([\d,]+(?:\.\d+)?)/gi)]
+    .map((m) => Number(m[1].replace(/,/g, "")));
+  for (const amount of priceAmounts) {
+    if (!product.price || amount !== Number(product.price)) issues.push("price_not_in_store_facts");
+  }
+  const sizeTokens = [...text.matchAll(/\b(\d+(?:\.\d+)?)\s?(ml|g|kg|l|oz)\b/gi)]
+    .map((m) => `${m[1]}${m[2].toLowerCase()}`);
+  const realSize = product.size ? String(product.size).toLowerCase().replace(/\s+/g, "") : null;
+  for (const token of sizeTokens) if (token !== realSize) issues.push("size_not_in_store_facts");
+  const hasMaterial = String(product.description || "").split(/\s+/).length >= 25;
+  if (hasMaterial && PLACEHOLDER_RE.test(pack.longDescription)) issues.push("placeholder_benefits_or_usage");
+  if (hasMaterial && PLACEHOLDER_RE.test(pack.seoMeta)) issues.push("filler_meta");
+  if (settings.country && !pack.focusKeyword.toLowerCase().includes(String(settings.country).toLowerCase()))
+    issues.push("keyword_missing_country");
+  if ((pack.faq || []).some((f) => /not listed/i.test(f.a)) && product.price && product.size)
+    issues.push("faq_ignores_known_facts");
+  return [...new Set(issues)];
 }
 
 export function auditCategory(raw = {}) {
