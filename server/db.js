@@ -2140,6 +2140,12 @@ if (!metaV2Cols.includes("approvedVia")) db.exec("ALTER TABLE meta_v2_strategies
 db.prepare("INSERT OR IGNORE INTO skills (id, name, description, category, status) VALUES (?, ?, ?, ?, 'available')")
   .run("meta_expert_v2", "Meta Ads Expert V2", "Rebuilt Meta Ads AI Media Buyer — trusted business snapshot, deterministic strategy validation, and approval-gated execution. Behind the META_EXPERT_V2 feature flag; not yet enabled by default.", "marketing");
 
+// SEO Specialist Round 1 — audit-only. Its own skill so the template can
+// enable ONLY these read/draft tools and structurally cannot see any
+// WooCommerce/WordPress write tool.
+db.prepare("INSERT OR IGNORE INTO skills (id, name, description, category, status) VALUES (?, ?, ?, ?, 'available')")
+  .run("seo_specialist", "SEO Specialist", "Audits store products/categories and drafts ready-to-paste Rank Math packs. Audit-only: never publishes, never invents price/size/claims.", "marketing");
+
 // Admin/internal switch (Step 16) — off by default. The META_EXPERT_V2 env
 // var is the master kill switch (checked in agentLibrary.js before this
 // flag is even consulted); this DB flag additionally controls PER-USER/ORG
