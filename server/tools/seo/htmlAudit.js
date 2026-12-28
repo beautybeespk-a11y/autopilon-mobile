@@ -55,19 +55,27 @@ function auditImages(html) {
   return { total, missingAlt };
 }
 
-function auditLinks(html, pageUrl) {
+// www. and bare domain are the same site. Without this, auditing
+// www.beautybees.pk counted every absolute beautybees.pk link external
+// (live 28 Dec 2026: internal 1/external 442, then 434/9 for the same
+// homepage depending on which host form the model passed).
+function normalizeHost(host) {
+  return host ? host.toLowerCase().replace(/^www\./, "") : null;
+}
+
+export function auditLinks(html, pageUrl) {
   const re = /<a\b[^>]*\bhref=["']([^"'#][^"']*)["'][^>]*>/gi;
   let internal = 0;
   let external = 0;
   let pageHost;
-  try { pageHost = new URL(pageUrl).hostname; } catch { pageHost = null; }
+  try { pageHost = normalizeHost(new URL(pageUrl).hostname); } catch { pageHost = null; }
   let m;
   while ((m = re.exec(html))) {
     const href = m[1];
     if (/^(mailto:|tel:|javascript:)/i.test(href)) continue;
-    if (/^https?:\/\//i.test(href)) {
+    if (/^(\/\/|https?:\/\/)/i.test(href)) {
       try {
-        const linkHost = new URL(href).hostname;
+        const linkHost = normalizeHost(new URL(href.startsWith("//") ? "https:" + href : href).hostname);
         if (pageHost && linkHost === pageHost) internal += 1; else external += 1;
       } catch { /* malformed href, skip */ }
     } else {

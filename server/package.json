@@ -35,7 +35,8 @@
     "test:chat-history": "node test/chatHistoryRegression.js",
     "test:chat-agent-resolution": "node test/chatAgentResolutionRegression.js",
     "test:debug-meta-token": "node test/debugMetaTokenSanitizeRegression.js",
-    "test:seo-specialist": "node test/seoSpecialistRegression.js"
+    "test:seo-specialist": "node test/seoSpecialistRegression.js",
+    "test:seo-routing": "node test/seoRoutingRegression.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.686.0",

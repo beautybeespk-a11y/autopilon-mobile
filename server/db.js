@@ -1963,8 +1963,8 @@ CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback(createdAt);
 // real subscription someone has decided to pay for.
 db.prepare("INSERT OR IGNORE INTO skills (id, name, description, category, status) VALUES (?, ?, ?, ?, 'available')")
   .run("seo", "SEO Audit", "Audit a page's on-page SEO (title, meta description, headings, alt text) and check Core Web Vitals / page speed.", "marketing");
-db.prepare("UPDATE skills SET description = ?, category = ? WHERE id = ?")
-  .run("Audit a page's on-page SEO (title, meta description, headings, alt text) and check Core Web Vitals / page speed.", "marketing", "seo");
+db.prepare("UPDATE skills SET name = ?, description = ?, category = ? WHERE id = ?")
+  .run("SEO Audit (single page)", "Audit one page's on-page SEO (title, meta description, headings, alt text) and check Core Web Vitals / page speed.", "marketing", "seo");
 
 // Meta Ads Expert planner (Phase 1) — server/agents/metaExpert/. Stores
 // the internal campaign plan the LLM proposes (goal, objective, targeting,
