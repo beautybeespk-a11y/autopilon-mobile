@@ -13,6 +13,27 @@ import { getSeoSettings, setSeoSettings } from "../../agents/seoSpecialist/setti
 // is enforced by tool visibility, not just instructions. Applying
 // approved changes is a later round with its own approval gate.
 
+async function resolveSettings(userId, creds) {
+  let settings = getSeoSettings(userId);
+  if ((!settings.country || !settings.currency) && creds) {
+    try {
+      const [code, currency] = await Promise.all([
+        settings.country ? null : wc.getStoreCountry(creds.siteUrl, creds.consumerKey, creds.consumerSecret).catch(() => null),
+        settings.currency ? null : wc.getStoreCurrency(creds.siteUrl, creds.consumerKey, creds.consumerSecret).catch(() => null),
+      ]);
+      const country = settings.country || (code
+        ? new Intl.DisplayNames(["en"], { type: "region" }).of(code.toUpperCase()) : null);
+      if (country || currency) {
+        try { settings = setSeoSettings(userId, { country: country || undefined, currency: currency || settings.currency || undefined }); }
+        catch { settings = { ...settings, country, currency: currency || settings.currency }; }
+      }
+    } catch { /* derivation is a bonus; pack still stands, countryNote asks */ }
+  }
+  return settings;
+}
+const countryNoteFor = (settings) => settings.country ? null
+  : "One quick thing: which country do you sell in? Tell me and I will save it so keywords include it (for example \"Pakistan\").";
+
 function store(userId) {
   const accessToken = requireValidToken(userId, "woocommerce");
   const conn = getConnection(userId, "woocommerce");
@@ -41,7 +62,7 @@ registerTool({
   requiresConfirmation: false,
   async execute(parameters, context) {
     const { siteUrl, consumerKey, consumerSecret } = store(context.userId);
-    const settings = getSeoSettings(context.userId);
+    const settings = await resolveSettings(context.userId, { siteUrl, consumerKey, consumerSecret });
     const limit = Math.min(Math.max(Number(parameters.limit) || 10, 1), 25);
     const raw = await wc.listProducts(siteUrl, consumerKey, consumerSecret, {
       search: parameters.search || "", per_page: limit, status: "publish",
@@ -65,7 +86,7 @@ registerTool({
       const pack = buildPack(product, settings);
       return { source: "connected WooCommerce store (real data)", matchedProduct: { id: product.id, name: product.name, size: product.size, price: product.price },
         issues: auditProduct(product), pack, packFacts: { price: product.price, size: product.size, currency: product.currency || settings.currency, country: settings.country, hasDescription: Boolean(product.description) },
-        packText: formatPack(pack), reportText: formatPack(pack), changedAnything: false };
+        packText: formatPack(pack), reportText: formatPack(pack), countryNote: countryNoteFor(settings), changedAnything: false };
     }
     const audit = auditProducts(raw, settings);
     let categories = [];
@@ -110,12 +131,13 @@ registerTool({
   requiredPermissions: [],
   requiresConfirmation: false,
   async execute(parameters, context) {
-    const settings = getSeoSettings(context.userId);
+    let settings = getSeoSettings(context.userId);
     // Round 3 store-first: a named product that exists in the connected
     // store must use real store facts, not chat-only blanks (live bug:
     // Cetaphil 124ml/Rs 2,200 in store, pack said not listed).
     try {
       const { siteUrl, consumerKey, consumerSecret } = store(context.userId);
+      settings = await resolveSettings(context.userId, { siteUrl, consumerKey, consumerSecret });
       const raw = await wc.listProducts(siteUrl, consumerKey, consumerSecret, {
         search: parameters.name, per_page: 10, status: "publish",
       });
@@ -134,7 +156,7 @@ registerTool({
           matchedProduct: { id: product.id, name: product.name, size: product.size, price: product.price },
           issues: auditProduct(product), pack,
           packFacts: { price: product.price, size: product.size, currency: product.currency || settings.currency, country: settings.country, hasDescription: Boolean(product.description) },
-          packText: formatPack(pack), changedAnything: false };
+          packText: formatPack(pack), countryNote: countryNoteFor(settings), changedAnything: false };
       }
     } catch (err) {
       if (err.code !== "INTEGRATION_NOT_CONNECTED") throw err;
@@ -159,6 +181,7 @@ registerTool({
       pack,
       packFacts: { price: product.price, size: product.size, currency: settings.currency, country: settings.country, hasDescription: Boolean(product.description) },
       packText: `${sourceNote}\n\n${formatPack(pack)}`,
+      countryNote: countryNoteFor(settings),
       changedAnything: false,
     };
   },

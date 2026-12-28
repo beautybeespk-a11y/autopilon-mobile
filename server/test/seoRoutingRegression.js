@@ -90,4 +90,10 @@ check("Round 3 quality gate: invented price in model pack blocked, verbatim pass
   assert.match(checkSeoPackVerbatimGate({ decision: { type: "final", message: invented }, ...args }), /price does not match/);
 });
 
+
+check("Round 4 instructions ask country once, no internal label wording", () => {
+  assert.match(tplInstructions(), /countryNote/);
+  assert.match(tplInstructions(), /ask that once/);
+});
+
 console.log(`\nseoRoutingRegression: ${passed}/${passed} passed`);

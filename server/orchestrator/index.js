@@ -337,7 +337,7 @@ export function checkSeoPackQualityGate({ decision, userMessage, latestSeoPackTe
   if (keyword && !longPart.toLowerCase().includes(keyword.toLowerCase())) failures.push("keyword missing from long description first line");
   if (keyword && !msg.includes(`Benefits of ${keyword}`)) failures.push("benefits heading must contain the focus keyword");
   const facts = latestSeoPackFacts || {};
-  for (const m of msg.matchAll(/(?:PKR|Rs\.?|USD|\$)\s?([\d,]+(?:\.\d+)?)/gi)) {
+  for (const m of msg.matchAll(/\b(?:PKR|Rs\.?|USD|\$)\s?(\d[\d,]*(?:\.\d+)?)/gi)) {
     if (!facts.price || Number(m[1].replace(/,/g, "")) !== Number(facts.price)) failures.push("a price does not match store facts");
   }
   const realSize = facts.size ? String(facts.size).toLowerCase().replace(/\s+/g, "") : null;
@@ -346,6 +346,8 @@ export function checkSeoPackQualityGate({ decision, userMessage, latestSeoPackTe
   }
   if (facts.hasDescription && /(not listed yet|only benefits stated|confirm each benefit|copy the exact directions|shop cleanser)/i.test(msg))
     failures.push("placeholder/filler copy although store description has real material");
+  if (/safe fallback|failed validation/i.test(msg)) failures.push("internal validation label must not be shown to the customer");
+  if (/\b(is|are|was|were|the|a|an|for|with|to|of|and|or)\.$/i.test(meta.trim())) failures.push("meta description ends in a broken sentence");
   if (facts.country && keyword && !keyword.toLowerCase().includes(String(facts.country).toLowerCase()))
     failures.push("focus keyword missing country buying intent");
   if (!failures.length) return null;
@@ -3423,7 +3425,7 @@ export async function orchestrate({ userId, agentId, conversationId, userMessage
         trace[trace.length - 1].state = "done";
         trace.push(traceStep("completed", "Blocked a rewritten SEO pack — delivered the tool's pack instead.", "done"));
         if (planId) setPlanStatus(planId, "failed");
-        return { reply: `Verified pack (safe fallback — your draft failed validation):\n\n${latestSeoPackText}`, trace, toolResults, usage: usageTotals };
+        return { reply: latestSeoPackText, trace, toolResults, usage: usageTotals }; // internal validation detail stays in trace, never customer-facing
       }
       const performanceDataClaimGateMessage = checkPerformanceDataClaimWithoutCallGate({
         decision, hasV2Tools, calledToolNames, priorAssistantFigures,

@@ -18,7 +18,7 @@ export const SEO_SPECIALIST_INSTRUCTIONS =
   "4. Only when the user asks about one specific page/homepage URL, use audit_page_seo for that page. A page audit is never a substitute for the product audit in point 1.\n" +
   "5. NEVER invent a price, size, ingredient, benefit or offer — in a pack, in chat, anywhere. If the tool flags missing price/size, repeat that flag and ask the user to confirm from the actual pack. A guessed size or price is a failure, even if it looks right.\n" +
   "6. Audit-only: you cannot publish or edit the store, and you must say so honestly if asked. Drafts are for the owner to review and paste. Applying approved changes automatically is a later round, approval-gated like Meta Ads.\n" +
-  "7. Settings (store name, country, currency) are per-user: read them with seo_specialist.get_settings when relevant; save only values the user stated via seo_specialist.set_settings. Never assume another business's details.\n" +
+  "7. Settings (store name, country, currency) are per-user: read them with seo_specialist.get_settings when relevant; save only values the user stated via seo_specialist.set_settings. If a tool result has countryNote, ask that once after presenting the pack and save their answer. Never assume another business's details.\n" +
   "8. Explain issues by impact: missing SEO title/meta and thin descriptions first, alt text and slugs after. Recommend fixing a small batch (5-10 products) at a time, starting with bestsellers.";
 
 // Static starter templates. Installing one just calls the same createAgent()
