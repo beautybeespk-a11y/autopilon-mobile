@@ -27,23 +27,43 @@ export function stripHtml(html) {
     .trim();
 }
 
-export function slugify(text) {
-  return String(text || "")
+const cleanWords = (text) => String(text || "")
+  .replace(/[®™|–—]/g, " ")
+  .replace(/\s+/g, " ")
+  .trim()
+  .split(" ")
+  .filter(Boolean);
+
+// Word-boundary fit: never cuts a word in half and never adds an
+// ellipsis (Round 2 live pack had a slug ending "...benzoyl-peroxide-f"
+// and title/meta far over the limits the audit itself flags).
+function fitWords(text, max) {
+  const words = cleanWords(text);
+  let out = "";
+  for (const w of words) {
+    const next = out ? `${out} ${w}` : w;
+    if (next.length > max) break;
+    out = next;
+  }
+  return out || (words[0] || "").slice(0, max);
+}
+
+export function slugify(text, max = 60) {
+  const tokens = String(text || "")
     .toLowerCase()
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 80)
-    .replace(/-+$/g, "");
-}
-
-function truncate(text, max) {
-  const t = String(text || "").trim();
-  if (t.length <= max) return t;
-  const cut = t.slice(0, max - 1);
-  const lastSpace = cut.lastIndexOf(" ");
-  return (lastSpace > max * 0.6 ? cut.slice(0, lastSpace) : cut).trim() + "…";
+    .split("-")
+    .filter(Boolean);
+  let out = "";
+  for (const token of tokens) {
+    const next = out ? `${out}-${token}` : token;
+    if (next.length > max) break; // complete words only, no partial token
+    out = next;
+  }
+  return out;
 }
 
 // Normalize a WooCommerce REST product OR a user-entered product object
@@ -92,11 +112,75 @@ export function normalizeProduct(raw = {}) {
   };
 }
 
-export function focusKeywordFor(product) {
-  if (product.focusKeyword) return String(product.focusKeyword).trim().toLowerCase();
-  // What a shopper types: product name without marketing punctuation,
-  // size kept (shoppers search "cetaphil cleanser 124ml").
-  return product.name.toLowerCase().replace(/[®™|–—]/g, " ").replace(/\s+/g, " ").trim();
+const FILLER_WORDS = new Set([
+  "gentle", "complexion", "clearing", "professional", "premium", "advanced",
+  "ultimate", "perfect", "new", "best", "original", "authentic", "the", "for",
+  "and", "with", "extra", "super", "ultra",
+]);
+
+function nameTokens(product) {
+  const size = product.size ? String(product.size).toLowerCase().replace(/\s+/g, "") : null;
+  return cleanWords(product.name)
+    .map((w) => w.toLowerCase().replace(/[^a-z0-9.]/g, ""))
+    .filter((w) => w && w !== size && !SIZE_RE.test(w));
+}
+
+// Concise shopper keyword: brand/core + product type + size + country
+// (country only from per-user settings, never hardcoded). A stored
+// keyword is kept only when it is already concise; the live Round 1
+// pack used the full 8-word product name with no buying intent.
+export function focusKeywordFor(product, settings = {}) {
+  const country = settings.country ? String(settings.country).trim().toLowerCase() : null;
+  const stored = product.focusKeyword ? String(product.focusKeyword).trim().toLowerCase() : null;
+  if (stored && stored.length <= 45 && stored.split(/\s+/).length <= 6) {
+    return country && !stored.includes(country) ? fitWords(`${stored} ${country}`, 60) : stored;
+  }
+  const tokens = nameTokens(product);
+  const brandTokens = product.brand ? cleanWords(product.brand).map((w) => w.toLowerCase()) : tokens.slice(0, 1);
+  const rest = tokens.filter((t) => !brandTokens.includes(t) && !FILLER_WORDS.has(t));
+  // Keep first distinctive token(s) plus the product-type noun (last token).
+  const core = [...brandTokens];
+  for (const t of rest.slice(0, 2)) if (!core.includes(t)) core.push(t);
+  const type = rest[rest.length - 1];
+  if (type && !core.includes(type)) core.push(type);
+  const size = product.size ? String(product.size).toLowerCase().replace(/\s+/g, "") : null;
+  return fitWords([...core, size, country].filter(Boolean).join(" "), 60);
+}
+
+function coreProductName(product) {
+  const size = product.size ? String(product.size).toLowerCase().replace(/\s+/g, "") : null;
+  const words = cleanWords(product.name).filter(
+    (w) => w.toLowerCase().replace(/\s+/g, "") !== size && !SIZE_RE.test(w)
+  );
+  return words.join(" ");
+}
+
+// Title <=60 keeping brand + core + size; store name only if it fits.
+function buildSeoTitle(product, settings) {
+  const size = product.size || null;
+  const core = coreProductName(product);
+  const candidates = [
+    settings.storeName ? `${core}${size ? ` ${size}` : ""} | ${settings.storeName}` : null,
+    `${core}${size ? ` ${size}` : ""}`,
+    core,
+  ].filter(Boolean);
+  for (const c of candidates.slice(0, 2)) if (c.length <= 60) return c;
+  // Prefer a shortened core WITH size over the full core without it:
+  // shoppers search size. Drop middle words, keep brand + type noun.
+  const words = cleanWords(core);
+  const suffix = size ? ` ${size}` : "";
+  let kept = words.slice();
+  while (kept.length > 2 && `${kept.join(" ")}${suffix}`.length > 60) {
+    kept.splice(kept.length - 2, 1);
+  }
+  let title = `${kept.join(" ")}${suffix}`;
+  if (title.length <= 60) return title;
+  if (candidates[2] && candidates[2].length <= 60) return candidates[2];
+  return fitWords(title, 60);
+}
+
+function sentences(text) {
+  return String(text || "").match(/[^.!?]+[.!?]+/g)?.map((s) => s.trim()) || (text ? [String(text).trim()] : []);
 }
 
 export function auditProduct(product) {
@@ -126,10 +210,13 @@ export function auditProduct(product) {
   return issues;
 }
 
-// Ready-to-paste pack. Built ONLY from source facts. Where a fact is
-// missing the pack says so instead of filling the gap.
+// Ready-to-paste pack. Built ONLY from source facts. Round 2 quality
+// rules are enforced here in code, not left to the model: title <=60,
+// meta <=160, clean complete-word slug, FAQ + alt text always present,
+// keyword in first line and benefits heading, overlong store copy is
+// shortened/rewritten deterministically — never copied verbatim.
 export function buildPack(product, settings = {}) {
-  const keyword = focusKeywordFor(product);
+  const keyword = focusKeywordFor(product, settings);
   const storeName = settings.storeName || null;
   const country = settings.country || null;
   const currency = product.currency || settings.currency || null;
@@ -137,54 +224,80 @@ export function buildPack(product, settings = {}) {
   if (!product.price) missingFacts.push("price");
   if (!product.size) missingFacts.push("size");
   if (!product.brand) missingFacts.push("brand");
+  const category = product.categories[0] || null;
+  const priceLabel = product.price ? `${currency ? currency + " " : ""}${product.price}` : null;
 
-  const titleBase = product.name;
-  const seoTitle = truncate(storeName ? `${titleBase} | ${storeName}` : titleBase, 60);
+  const seoTitle = buildSeoTitle(product, settings);
 
-  const pricePart = product.price
-    ? ` Price: ${currency ? currency + " " : ""}${product.price}.`
-    : "";
-  const catPart = product.categories.length ? ` Shop ${product.categories[0].toLowerCase()}${country ? ` in ${country}` : ""}.` : "";
-  const metaSource = product.shortDescription || product.description;
-  const seoMeta = truncate(
-    metaSource && metaSource.length >= 70
-      ? metaSource
-      : `Buy ${keyword} online${country ? ` in ${country}` : ""}.${pricePart}${catPart} Check size and details before ordering.`,
-    160
-  );
+  // Meta is generated from facts, never copied from overlong store copy.
+  const metaParts = [
+    `Buy ${keyword} online${country ? ` in ${country}` : ""}.`,
+    category ? `Shop ${category.toLowerCase()}${storeName ? ` at ${storeName}` : ""}.` : (storeName ? `Shop at ${storeName}.` : null),
+    priceLabel ? `Listed price: ${priceLabel}.` : "Price not listed — confirm before ordering.",
+    product.size ? `Size: ${product.size}.` : "Size not listed — confirm from the pack.",
+  ].filter(Boolean);
+  let seoMeta = "";
+  for (const part of metaParts) {
+    const next = seoMeta ? `${seoMeta} ${part}` : part;
+    if (next.length > 160) break;
+    seoMeta = next;
+  }
+  if (seoMeta.length > 160) seoMeta = fitWords(seoMeta, 160);
 
-  const slug = slugify(product.name);
-  const tagSet = new Set(product.tags.map((t) => t.toLowerCase()));
-  if (product.brand) tagSet.add(product.brand.toLowerCase());
-  for (const c of product.categories) tagSet.add(c.toLowerCase());
-  tagSet.add(keyword);
+  // Slug: complete words, size token reserved so it is never dropped
+  // or cut into a partial token.
+  const slugWords = keyword.split(" ").filter((w) => w !== String(country || "").toLowerCase());
+  const slug = slugify(slugWords.join(" "), 60);
+
+  const tagSet = new Set();
+  const addTag = (t) => { const v = String(t || "").trim().toLowerCase(); if (v && v.length <= 45) tagSet.add(v); };
+  addTag(keyword);
+  if (product.brand && category) addTag(`${product.brand} ${category}`);
+  if (category && country) addTag(`${category} ${country}`);
+  if (product.brand && product.size) addTag(`${product.brand} ${product.size}`);
+  for (const t of product.tags) addTag(t);
+  for (const c of product.categories) addTag(c);
+  if (product.brand) addTag(product.brand);
+  if (category) addTag(`buy ${category}${country ? ` ${country}` : ""}`);
+  addTag(coreProductName(product).toLowerCase());
+  if (storeName && category) addTag(`${category} ${storeName}`);
   const tags = [...tagSet].slice(0, 7);
 
   const factLine = [
-    product.brand ? `Brand: ${product.brand}` : null,
+    product.brand ? `Brand: ${product.brand}` : "Brand: not listed — confirm from the pack",
     product.size ? `Size: ${product.size}` : "Size: not listed — confirm from the pack",
-    product.price ? `Price: ${currency ? currency + " " : ""}${product.price}` : "Price: not listed",
-    product.categories.length ? `Category: ${product.categories.join(", ")}` : null,
-  ].filter(Boolean);
+    priceLabel ? `Price: ${priceLabel} (listed store price)` : "Price: not listed",
+    category ? `Category: ${product.categories.join(", ")}` : "Category: not listed",
+  ];
 
-  const shortDescription = truncate(
-    product.shortDescription ||
-      `${product.name}${product.size ? ` (${product.size})` : ""}${product.categories.length ? ` — ${product.categories[0]}` : ""}.${pricePart}`,
-    300
-  );
+  const shortDescription = (
+    `${keyword} — ${product.name}` +
+    `${category ? ` in ${category}` : ""}.` +
+    `${priceLabel ? ` Listed price: ${priceLabel}.` : " Price not listed — confirm before ordering."}` +
+    `${country ? ` Available to order${storeName ? ` from ${storeName}` : ""} in ${country}.` : ""}`
+  ).slice(0, 300);
 
-  const existing = product.description;
+  // Existing copy: at most two sentences, shortened — never the whole
+  // overlong description copied into the pack.
+  const existingSentences = sentences(product.description).filter((x) => x.length >= 25);
+  const detailText = existingSentences.length
+    ? fitWords(existingSentences.slice(0, 2).join(" "), 420)
+    : "Product details are not listed yet. Add only benefits, ingredients and claims stated by the brand or on the pack — do not publish invented details.";
+  const howSentence = existingSentences.find((x) => /\b(use|apply|massage|rinse|spray|take|wear)\b/i.test(x) && x.length <= 220);
+  const howToUse = howSentence ||
+    "How to use is not listed yet — copy the exact directions from the product packaging before publishing.";
+
   const longDescription = [
-    `${keyword} — ${product.name}${product.size ? `, ${product.size}` : ""}.`,
-    existing || "Product details will be added here once confirmed from the pack. Do not publish invented benefits, ingredients or claims.",
+    `${keyword} — ${product.name}.`,
+    detailText,
     "",
     `Benefits of ${keyword}`,
-    existing
-      ? "See the product details above. Only benefits stated by the brand or on the pack should be listed here."
-      : "Benefits not listed yet — add only what the brand/pack actually states.",
+    existingSentences.length
+      ? "Only benefits stated in the product details above or on the pack should be listed here. Confirm each benefit against the pack before publishing."
+      : "Benefits not listed yet — add only what the brand or pack actually states.",
     "",
     "How to use",
-    "Use as directed on the product packaging. If the pack gives specific instructions, replace this line with those exact instructions.",
+    howToUse,
     "",
     factLine.join("\n"),
   ].join("\n");
@@ -192,31 +305,36 @@ export function buildPack(product, settings = {}) {
   const faq = [
     {
       q: `What size is ${product.name}?`,
-      a: product.size ? `The listed size is ${product.size}.` : "Size is not listed yet — please confirm before ordering.",
+      a: product.size ? `The listed size is ${product.size}.` : "Size is not listed yet — please confirm from the pack before ordering.",
     },
     {
-      q: `What is the price of ${product.name}?`,
-      a: product.price
-        ? `The listed price is ${currency ? currency + " " : ""}${product.price}.`
-        : "Price is not listed yet — please ask the store to confirm.",
+      q: `What is the price of ${keyword}?`,
+      a: priceLabel ? `The listed store price is ${priceLabel}.` : "Price is not listed yet — please ask the store to confirm.",
     },
     {
       q: `Where can I buy ${keyword}${country ? ` in ${country}` : ""}?`,
-      a: storeName ? `You can order it from ${storeName} while stock lasts.` : "You can order it from this store while stock lasts.",
+      a: storeName
+        ? `You can order it from ${storeName}${country ? ` in ${country}` : ""} while stock lasts.`
+        : `You can order it from this store${country ? ` in ${country}` : ""} while stock lasts.`,
     },
   ];
 
-  const altText = `${product.name}${product.size ? ` ${product.size}` : ""}${product.brand ? ` by ${product.brand}` : ""} product photo`;
+  const altBase = product.name.toLowerCase().includes(String(product.size || "").toLowerCase())
+    ? product.name
+    : `${product.name}${product.size ? ` ${product.size}` : ""}`;
+  const altText = fitWords(`${altBase} product photo`, 125);
 
-  return {
+  const pack = {
     productName: product.name,
     focusKeyword: keyword,
     seoTitle,
     seoMeta,
     slug,
+    category: category || "not listed",
     tags,
     shortDescription,
     longDescription,
+    howToUse,
     faq,
     altText,
     missingFacts,
@@ -224,6 +342,23 @@ export function buildPack(product, settings = {}) {
       ? `Confirm before publishing: ${missingFacts.join(", ")}. These were not in the store data and were not guessed.`
       : null,
   };
+  pack.qualityIssues = validatePack(pack);
+  return pack;
+}
+
+// Pack must pass the same checks the audit flags on live products.
+export function validatePack(pack) {
+  const issues = [];
+  if (!pack.seoTitle || pack.seoTitle.length > 60) issues.push("seo_title_over_60");
+  if (!pack.seoMeta || pack.seoMeta.length > 160) issues.push("meta_over_160");
+  if (!pack.slug || pack.slug.length > 60 || /-$/.test(pack.slug)) issues.push("slug_not_clean");
+  if (!pack.faq?.length) issues.push("faq_missing");
+  if (!pack.altText) issues.push("alt_text_missing");
+  if (!pack.tags || pack.tags.length < 5 || pack.tags.length > 7) issues.push("tags_not_5_to_7");
+  const firstLine = String(pack.longDescription || "").split("\n")[0].toLowerCase();
+  if (!firstLine.includes(String(pack.focusKeyword || "").toLowerCase())) issues.push("keyword_not_in_first_line");
+  if (!String(pack.longDescription || "").includes(`Benefits of ${pack.focusKeyword}`)) issues.push("keyword_not_in_benefits_heading");
+  return issues;
 }
 
 export function auditCategory(raw = {}) {
@@ -279,6 +414,7 @@ export function formatPack(pack) {
     `SEO title: ${pack.seoTitle}`,
     `Meta description: ${pack.seoMeta}`,
     `Slug: ${pack.slug}`,
+    `Category: ${pack.category || "not listed"}`,
     `Tags: ${pack.tags.join(", ")}`,
     "",
     "Short description:",

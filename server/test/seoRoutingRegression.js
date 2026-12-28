@@ -8,6 +8,7 @@ import { AGENT_TEMPLATES, listTemplates, installTemplate, runTemplateSyncSweep }
 import "../tools/index.js";
 import { listToolsForSkills } from "../tools/registry.js";
 import { auditLinks } from "../tools/seo/htmlAudit.js";
+const { checkSeoPackVerbatimGate } = await import("../orchestrator/index.js");
 
 let passed = 0;
 const check = (name, fn) => { fn(); passed++; console.log(`ok - ${name}`); };
@@ -68,5 +69,15 @@ check("legacy installed agent auto-updates: renamed, skills replaced, no duplica
   assert.equal(again.id, legacy.id);
   assert.equal(again.alreadyInstalled, true);
 });
+
+check("pack verbatim gate blocks model-rewritten pack fields", () => {
+  const packText = "Focus keyword: cetaphil acne cleanser 124ml pakistan\nSEO title: Cetaphil Acne Cleanser 124ml";
+  const args = { userMessage: "give me the full Rank Math pack for Cetaphil", latestSeoPackText: packText };
+  assert.equal(checkSeoPackVerbatimGate({ decision: { type: "final", message: packText }, ...args }), null);
+  assert.ok(checkSeoPackVerbatimGate({ decision: { type: "final", message: "SEO title: " + "Very Long ".repeat(15) }, ...args }));
+  assert.equal(checkSeoPackVerbatimGate({ decision: { type: "final", message: "summary" }, userMessage: "audit my store", latestSeoPackText: packText }), null);
+  assert.match(tplInstructions(), /word for word/);
+});
+function tplInstructions() { return AGENT_TEMPLATES.find((t) => t.id === "seo-specialist").instructions; }
 
 console.log(`\nseoRoutingRegression: ${passed}/${passed} passed`);

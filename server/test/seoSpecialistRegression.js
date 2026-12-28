@@ -1,7 +1,7 @@
 // SEO Specialist Round 1 regression — audit-only, never invents facts.
 import assert from "node:assert/strict";
 import {
-  normalizeProduct, auditProduct, buildPack, auditProducts, auditCategory, slugify,
+  normalizeProduct, auditProduct, buildPack, auditProducts, auditCategory, slugify, validatePack, formatPack,
 } from "../agents/seoSpecialist/audit.js";
 
 let passed = 0;
@@ -90,6 +90,48 @@ check("batch audit totals + category audit", () => {
 
 check("slugify cleans names", () => {
   assert.equal(slugify("Haruharu Wonder Black Rice 10 Hyaluronic Cream!"), "haruharu-wonder-black-rice-10-hyaluronic-cream");
+});
+
+check("Round 2 Cetaphil long fixture: pack passes own audit limits", () => {
+  const longDesc = "Cetaphil Gentle Clear Complexion Clearing Acne Cleanser 124ml is a dermatologist-developed benzoyl peroxide face wash made for acne-prone sensitive skin. It helps clear existing breakouts, remove excess oil and impurities, and prevent new blemishes without being harsh. " + "Extra marketing copy that must not be copied wholesale into the pack. ".repeat(12);
+  const p = normalizeProduct({
+    name: "Cetaphil Gentle Clear Complexion Clearing Acne Cleanser 124ml",
+    price: "2200", slug: "cetaphil-gentle-clear-complexion-clearing-acne-cleanser-124ml-benzoyl-peroxide-f",
+    description: longDesc, short_description: longDesc,
+    categories: [{ name: "Skincare" }], tags: [{ name: "new arrivals" }],
+    images: [{ src: "https://example.com/c.jpg", alt: "" }],
+    attributes: [{ name: "Brand", options: ["Cetaphil"] }],
+    meta_data: [
+      { key: "rank_math_title", value: "Cetaphil Gentle Clear Complexion Clearing Acne Cleanser 124ml – Benzoyl Peroxide Face Wash for Acne-Prone Sensitive Skin" },
+      { key: "rank_math_description", value: longDesc },
+      { key: "rank_math_focus_keyword", value: "cetaphil gentle clear complexion clearing acne cleanser" },
+    ],
+  });
+  const pack = buildPack(p, { storeName: "BeautyBees", country: "Pakistan", currency: "PKR" });
+  assert.ok(pack.seoTitle.length <= 60, pack.seoTitle);
+  assert.ok(pack.seoMeta.length <= 160, pack.seoMeta);
+  assert.ok(!pack.seoTitle.includes("…") && !pack.seoMeta.includes("…"));
+  assert.match(pack.slug, /^[a-z0-9]+(-[a-z0-9]+)*$/);
+  assert.ok(pack.slug.length <= 60 && pack.slug.endsWith("124ml"), pack.slug);
+  assert.ok(pack.focusKeyword.length <= 60 && pack.focusKeyword.split(" ").length <= 7, pack.focusKeyword);
+  assert.match(pack.focusKeyword, /pakistan/);
+  assert.ok(pack.faq.length >= 3);
+  assert.ok(pack.altText.length > 0);
+  assert.equal(pack.category, "Skincare");
+  assert.ok(pack.tags.length >= 5 && pack.tags.length <= 7);
+  assert.ok(pack.longDescription.split("\n")[0].toLowerCase().includes(pack.focusKeyword));
+  assert.ok(pack.longDescription.includes(`Benefits of ${pack.focusKeyword}`));
+  assert.ok(!pack.longDescription.includes("Extra marketing copy that must not be copied wholesale into the pack. Extra marketing copy"));
+  assert.deepEqual(validatePack(pack), []);
+  const text = formatPack(pack);
+  for (const label of ["Focus keyword:", "SEO title:", "Meta description:", "Slug:", "Category:", "Tags:", "Short description:", "Long description:", "FAQ:", "Image alt text:"])
+    assert.ok(text.includes(label), label);
+});
+
+check("slugify never leaves a partial token", () => {
+  const slug = slugify("cetaphil gentle clear complexion clearing acne cleanser benzoyl peroxide face wash");
+  assert.ok(slug.length <= 60);
+  assert.ok(!slug.endsWith("-f") && !slug.endsWith("-"));
 });
 
 console.log(`\nseoSpecialistRegression: ${passed}/${passed} passed`);
