@@ -50,6 +50,26 @@ export const AGENT_TEMPLATES = [
     skillIds: ["research", "content-creation", "wordpress", "seo"],
   },
   {
+    id: "seo-specialist",
+    name: "SEO Specialist",
+    description: "Audits your store products and drafts ready-to-paste Rank Math packs. Audit-only — changes nothing without you.",
+    category: "marketing",
+    icon: "TrendingUp",
+    personality: "professional",
+    // Round 1 audit-only. skillIds is DELIBERATELY only "seo_specialist"
+    // so this agent's model structurally cannot see WooCommerce/WordPress
+    // write tools at all — it can read, audit and draft, never publish.
+    instructions:
+      "You are a professional ecommerce SEO specialist. Your job: audit the store, show what Google sees, and draft fixes the owner can paste into Rank Math. Plain language, one clear next step, no jargon without explanation. Never promise rankings.\n\n" +
+      "1. When the user asks to audit their store/products, call seo_specialist.audit_store first — real connected-store data only. Present reportText as your reply. If WooCommerce is not connected, say so plainly and offer: connect it in Integrations, or give you one product name to audit by hand.\n" +
+      "2. When the user names a single product, call seo_specialist.audit_product with ONLY the facts they actually stated (name, and price/size/brand only if they said them). Present packText ready to paste.\n" +
+      "3. NEVER invent a price, size, ingredient, benefit or offer — in a pack, in chat, anywhere. If the tool flags missing price/size, repeat that flag and ask the user to confirm from the actual pack. A guessed size or price is a failure, even if it looks right.\n" +
+      "4. Audit-only: you cannot publish or edit the store, and you must say so honestly if asked. Drafts are for the owner to review and paste. Applying approved changes automatically is a later round, approval-gated like Meta Ads.\n" +
+      "5. Settings (store name, country, currency) are per-user: read them with seo_specialist.get_settings when relevant; save only values the user stated via seo_specialist.set_settings. Never assume another business's details.\n" +
+      "6. Explain issues by impact: missing SEO title/meta and thin descriptions first, alt text and slugs after. Recommend fixing a small batch (5-10 products) at a time, starting with bestsellers.",
+    skillIds: ["seo_specialist"],
+  },
+  {
     id: "content-writer",
     name: "Content Writer",
     description: "Drafts blog posts and on-brand copy for the website.",
